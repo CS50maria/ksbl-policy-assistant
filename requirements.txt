@@ -12,3 +12,4 @@ python-docx
 chromadb
 sentence-transformers
 groq
+python-multipart
