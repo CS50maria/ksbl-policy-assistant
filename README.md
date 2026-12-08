@@ -1,2 +1,117 @@
-# ksbl-policy-assistant
-AI-powered RAG-based policy assistant for KSBL
+# KSBL Policy Assistant
+
+An AI-powered, RAG-based policy assistant for KSBL. Students, faculty and
+admins ask questions about university policies and get answers grounded in
+the official policy documents, with sources.
+
+## How it works
+
+1. An **admin** uploads policy documents (PDF, DOCX or TXT) into a category:
+   `academic`, `faculty`, `hr` or `it`.
+2. The backend extracts the text, splits it into chunks, embeds them with
+   `all-MiniLM-L6-v2` and stores them in ChromaDB.
+3. When a user asks a question, only the categories their role may see are
+   searched, and the best chunks are sent to an LLM (Groq online, or Ollama
+   locally), which answers from those chunks only.
+
+| Role    | Can ask about                     |
+|---------|-----------------------------------|
+| student | academic                          |
+| faculty | academic, faculty                 |
+| admin   | academic, faculty, hr, it         |
+
+## Project structure
+
+```
+app/
+  main.py              FastAPI backend (auth, chat, upload endpoints)
+  auth/                Signup, login, JWT tokens
+  db/                  SQLite user database
+  ingestion/           Text extraction, chunking, ChromaDB storage
+  rag/                 Retrieval and answer generation
+ui/
+  streamlit_app.py     Streamlit frontend
+scripts/
+  create_admin.py      Creates an admin account
+data/
+  policies/            Uploaded policy documents (by category)
+  users.db             Created automatically (not committed)
+  chroma_db/           Vector database (not committed)
+```
+
+## Setup
+
+Requires Python 3.10 or newer.
+
+```bash
+python -m venv venv
+venv\Scripts\activate          # Windows
+# source venv/bin/activate     # macOS / Linux
+pip install -r requirements.txt
+```
+
+Copy `.env.example` to `.env` and fill in the values:
+
+```
+JWT_SECRET_KEY=any_long_random_string
+MODEL_PROVIDER=groq            # or ollama
+GROQ_API_KEY=your_groq_api_key
+OLLAMA_MODEL=qwen2.5:3b
+```
+
+### Choosing the AI model
+
+`MODEL_PROVIDER` picks which model writes the answers:
+
+- **`groq`**: online and fast. Needs a free key from
+  https://console.groq.com/keys. Uses `openai/gpt-oss-20b` (change it with
+  `GROQ_MODEL`).
+- **`ollama`**: runs on your own computer, free, no key, works offline.
+  Install Ollama from https://ollama.com, then download the model once:
+
+  ```bash
+  ollama pull qwen2.5:3b
+  ```
+
+  Any other pulled model works too, e.g. `OLLAMA_MODEL=llama3.1`. Answers
+  are slower than Groq on a normal laptop.
+
+Restart the backend after changing `.env`.
+The Streamlit app reads `API_BASE_URL` from `.env` too; it defaults to
+`http://127.0.0.1:8000`.
+
+## Running
+
+Run each command from the project root, in its own terminal.
+
+**1. Backend**
+
+```bash
+uvicorn app.main:app --reload
+```
+
+API docs are at http://127.0.0.1:8000/docs.
+
+**2. Frontend**
+
+```bash
+streamlit run ui/streamlit_app.py
+```
+
+**3. Create an admin account (first time only)**
+
+Public signup only creates student and faculty accounts. Create the admin
+who uploads policies with:
+
+```bash
+python -m scripts.create_admin
+```
+
+Then log in as the admin in the Streamlit app and upload policy documents.
+Students and faculty can sign up themselves and start asking questions.
+
+## Notes
+
+- The first run downloads the embedding model (about 90 MB), so it takes a
+  little longer.
+- Never commit `.env`; it is already in `.gitignore`.
