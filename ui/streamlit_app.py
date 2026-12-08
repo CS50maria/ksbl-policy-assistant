@@ -331,16 +331,15 @@ def show_chat_page(role):
 def show_admin_page():
 
     user = st.session_state.user
-
     admin_name = user.get("name", "Administrator")
 
     st.title("KSBL Policy Assistant")
-
     st.markdown(f"### Welcome, {admin_name}!")
-
     st.caption("Administrator interface")
 
     st.divider()
+
+    # ---------------- POLICY DOCUMENT UPLOAD ----------------
 
     st.subheader("Policy Document Management")
 
@@ -349,25 +348,82 @@ def show_admin_page():
         "to the AI Policy Assistant."
     )
 
+    category = st.selectbox(
+        "Select Policy Category",
+        ["academic", "faculty", "hr", "it"],
+        format_func=lambda value: value.capitalize()
+    )
+
     uploaded_files = st.file_uploader(
         "Choose policy documents",
         type=["pdf", "docx", "txt"],
         accept_multiple_files=True
     )
 
-    if uploaded_files:
+    if st.button(
+        "Upload and Process Documents",
+        disabled=not uploaded_files
+    ):
 
-        st.write("Selected documents:")
+        token = st.session_state.access_token
 
-        for file in uploaded_files:
-            st.write(f"📄 {file.name}")
+        for uploaded_file in uploaded_files:
 
-        st.info(
-            "Document processing and storage will be connected "
-            "in the next development step."
-        )
+            try:
+
+                with st.spinner(
+                    f"Processing {uploaded_file.name}..."
+                ):
+
+                    response = requests.post(
+                        f"{API_BASE_URL}/admin/upload-policy",
+                        headers={
+                            "Authorization": f"Bearer {token}"
+                        },
+                        data={
+                            "category": category
+                        },
+                        files={
+                            "file": (
+                                uploaded_file.name,
+                                uploaded_file.getvalue(),
+                                uploaded_file.type
+                            )
+                        },
+                        timeout=180
+                    )
+
+                if response.status_code == 200:
+
+                    result = response.json()
+
+                    st.success(
+                        f"{result['document_name']} uploaded successfully! "
+                        f"({result['total_chunks']} chunks created)"
+                    )
+
+                else:
+
+                    st.error(
+                        f"{uploaded_file.name}: "
+                        f"{get_error_message(response)}"
+                    )
+
+            except requests.exceptions.Timeout:
+
+                st.error(
+                    f"{uploaded_file.name}: Processing took too long."
+                )
+
+            except requests.exceptions.RequestException:
+
+                st.error(
+                    f"{uploaded_file.name}: Unable to connect to the backend."
+                )
 
     st.divider()
+
+    # ---------------- USER MANAGEMENT ----------------
 
     st.subheader("User Management")
 
