@@ -445,23 +445,62 @@ if st.session_state.access_token:
             logout()
 
 
-    # Admin interface - to be developed
+    # Admin interface 
 
-    elif role == "admin":
+elif role == "admin":
 
-        st.title("KSBL Policy Assistant")
-        st.success(f"Welcome, {user['name']}!")
+    admin_name = user.get("name", "Administrator")
+
+    st.title("KSBL Policy Assistant")
+
+    st.markdown(f"### Welcome, {admin_name}!")
+
+    st.caption("Administrator interface")
+
+    st.divider()
+
+    st.subheader("Policy Document Management")
+
+    st.write(
+        "Upload KSBL policy documents to make them available "
+        "to the AI Policy Assistant."
+    )
+
+    uploaded_files = st.file_uploader(
+        "Choose policy documents",
+        type=["pdf", "docx", "txt"],
+        accept_multiple_files=True
+    )
+
+    if uploaded_files:
+        st.write("Selected documents:")
+
+        for file in uploaded_files:
+            st.write(f"📄 {file.name}")
 
         st.info(
-            "The Admin interface will be developed later."
+            "Document processing and storage will be connected "
+            "when we implement the RAG system."
         )
 
-        if st.button("Logout"):
-            logout()
+    st.divider()
 
-    else:
-        st.error("Invalid account role.")
+    st.subheader("User Management")
+
+    st.write(
+        "Manage student and faculty accounts, including "
+        "activating and deactivating accounts."
+    )
+
+    st.info(
+        "User management functionality will be implemented later."
+    )
+
+    st.divider()
+
+    if st.button("Logout"):
         logout()
+
 
 
 # ---------------- LOGIN / SIGNUP PAGE ----------------
