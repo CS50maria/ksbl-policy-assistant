@@ -1,13 +1,21 @@
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from typing import Literal
 
-from app.db.database import initialize_database
-from app.auth.authentication import register_user, login_user
+from app.db.database import (
+    initialize_database,
+    get_user_by_email
+)
 
+from app.auth.authentication import (
+    register_user,
+    login_user,
+    create_access_token,
+    verify_access_token
+)
 
-# ---------------- APPLICATION SETUP ----------------
 
 app = FastAPI(
     title="KSBL Policy Assistant API",
@@ -15,8 +23,8 @@ app = FastAPI(
     version="1.0.0"
 )
 
+security = HTTPBearer()
 
-# ---------------- REQUEST MODELS ----------------
 
 class SignupRequest(BaseModel):
     full_name: str
@@ -30,32 +38,22 @@ class LoginRequest(BaseModel):
     password: str
 
 
-# ---------------- DATABASE INITIALIZATION ----------------
-
 @app.on_event("startup")
 def startup():
     initialize_database()
 
 
-# ---------------- HOME ENDPOINT ----------------
-
 @app.get("/")
 def home():
-    return {
-        "message": "Welcome to KSBL Policy Assistant API"
-    }
+    return {"message": "Welcome to KSBL Policy Assistant API"}
 
-
-# ---------------- HEALTH CHECK ----------------
 
 @app.get("/health")
 def health_check():
-    return {
-        "status": "healthy"
-    }
+    return {"status": "healthy"}
 
 
-# ---------------- SIGNUP ENDPOINT ----------------
+# ---------------- SIGNUP ----------------
 
 @app.post("/auth/signup")
 def signup(request: SignupRequest):
@@ -68,10 +66,7 @@ def signup(request: SignupRequest):
     )
 
     if not success:
-        raise HTTPException(
-            status_code=400,
-            detail=message
-        )
+        raise HTTPException(status_code=400, detail=message)
 
     return {
         "success": True,
@@ -79,7 +74,7 @@ def signup(request: SignupRequest):
     }
 
 
-# ---------------- LOGIN ENDPOINT ----------------
+# ---------------- LOGIN ----------------
 
 @app.post("/auth/login")
 def login(request: LoginRequest):
@@ -95,8 +90,43 @@ def login(request: LoginRequest):
             detail=result
         )
 
+    token = create_access_token(result)
+
     return {
         "success": True,
         "message": "Login successful",
+        "access_token": token,
+        "token_type": "bearer",
         "user": result
+    }
+
+
+# ---------------- PROTECTED USER PROFILE ----------------
+
+@app.get("/auth/me")
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security)
+):
+
+    payload = verify_access_token(credentials.credentials)
+
+    if not payload:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token."
+        )
+
+    user = get_user_by_email(payload["sub"])
+
+    if not user or not user["is_active"]:
+        raise HTTPException(
+            status_code=401,
+            detail="User account is unavailable."
+        )
+
+    return {
+        "id": user["id"],
+        "name": user["full_name"],
+        "email": user["email"],
+        "role": user["role"]
     }
