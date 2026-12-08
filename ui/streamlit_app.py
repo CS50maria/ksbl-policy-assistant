@@ -352,20 +352,98 @@ if st.session_state.access_token:
             if st.button("Logout"):
                 logout()
 
-    # Faculty interface - to be developed
+    
+    # Faculty interface
 
     elif role == "faculty":
 
-        st.title("KSBL Policy Assistant")
-        st.success(f"Welcome, {user['name']}!")
+        faculty_name = user.get("name", "Faculty Member")
 
-        st.info(
-            "The Faculty Policy Assistant interface "
-            "will be developed next."
+        st.title("KSBL Policy Assistant")
+
+        st.markdown(f"### Welcome, {faculty_name}!")
+
+        st.caption(
+            "Your faculty policy information assistant."
         )
+
+        st.divider()
+
+        st.subheader("How can I help you today?")
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+
+            if st.button("📅 Faculty Attendance Policy"):
+                st.session_state.pending_question = (
+                    "What is the faculty attendance policy?"
+                )
+                st.rerun()
+
+            if st.button("📝 Examination Procedures"):
+                st.session_state.pending_question = (
+                    "What are the examination procedures for faculty?"
+                )
+                st.rerun()
+
+        with col2:
+
+            if st.button("🏖️ Leave Entitlements"):
+                st.session_state.pending_question = (
+                    "What are the faculty leave entitlements?"
+                )
+                st.rerun()
+
+            if st.button("🎓 Grading Policy"):
+                st.session_state.pending_question = (
+                    "What is the grading policy?"
+                )
+                st.rerun()
+
+        st.divider()
+
+        for message in st.session_state.messages:
+
+            with st.chat_message(message["role"]):
+                st.write(message["content"])
+
+        question = st.chat_input(
+            "Ask anything about faculty policies..."
+        )
+
+        if st.session_state.pending_question:
+            question = st.session_state.pending_question
+            st.session_state.pending_question = None
+
+        if question:
+
+            st.session_state.messages.append({
+                "role": "user",
+                "content": question
+            })
+
+            with st.chat_message("user"):
+                st.write(question)
+
+            answer = (
+                "The faculty policy assistant is ready. "
+                "AI document retrieval will be connected later."
+            )
+
+            with st.chat_message("assistant"):
+                st.info(answer)
+
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": answer
+            })
+
+        st.divider()
 
         if st.button("Logout"):
             logout()
+
 
     # Admin interface - to be developed
 
