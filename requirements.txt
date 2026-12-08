@@ -11,3 +11,4 @@ pymupdf
 python-docx
 chromadb
 sentence-transformers
+openai
