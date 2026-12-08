@@ -16,6 +16,8 @@ from app.auth.authentication import (
     verify_access_token
 )
 
+from app.rag.rag_pipeline import ask_policy_assistant
+
 
 app = FastAPI(
     title="KSBL Policy Assistant API",
@@ -25,6 +27,8 @@ app = FastAPI(
 
 security = HTTPBearer()
 
+
+# ---------------- REQUEST MODELS ----------------
 
 class SignupRequest(BaseModel):
     full_name: str
@@ -38,14 +42,24 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class ChatRequest(BaseModel):
+    question: str
+
+
+# ---------------- DATABASE INITIALIZATION ----------------
+
 @app.on_event("startup")
 def startup():
     initialize_database()
 
 
+# ---------------- BASIC ROUTES ----------------
+
 @app.get("/")
 def home():
-    return {"message": "Welcome to KSBL Policy Assistant API"}
+    return {
+        "message": "Welcome to KSBL Policy Assistant API"
+    }
 
 
 @app.get("/health")
@@ -66,7 +80,10 @@ def signup(request: SignupRequest):
     )
 
     if not success:
-        raise HTTPException(status_code=400, detail=message)
+        raise HTTPException(
+            status_code=400,
+            detail=message
+        )
 
     return {
         "success": True,
@@ -106,7 +123,10 @@ def login(request: LoginRequest):
 def get_authenticated_user(
     credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
-    payload = verify_access_token(credentials.credentials)
+
+    payload = verify_access_token(
+        credentials.credentials
+    )
 
     if not payload:
         raise HTTPException(
@@ -137,6 +157,7 @@ def require_role(required_role):
     def role_checker(
         current_user: dict = Depends(get_authenticated_user)
     ):
+
         if current_user["role"] != required_role:
             raise HTTPException(
                 status_code=403,
@@ -148,7 +169,7 @@ def require_role(required_role):
     return role_checker
 
 
-# ---------------- PROTECTED USER PROFILE ----------------
+# ---------------- USER PROFILE ----------------
 
 @app.get("/auth/me")
 def get_current_user(
@@ -157,37 +178,87 @@ def get_current_user(
     return current_user
 
 
-# ---------------- STUDENT DASHBOARD ----------------
+# ---------------- STUDENT INTERFACE ----------------
 
 @app.get("/student/dashboard")
 def student_dashboard(
     user: dict = Depends(require_role("student"))
 ):
     return {
-        "message": "Welcome to the Student Dashboard",
+        "message": "Welcome to the Student Interface",
         "user": user
     }
 
 
-# ---------------- FACULTY DASHBOARD ----------------
+# ---------------- FACULTY INTERFACE ----------------
 
 @app.get("/faculty/dashboard")
 def faculty_dashboard(
     user: dict = Depends(require_role("faculty"))
 ):
     return {
-        "message": "Welcome to the Faculty Dashboard",
+        "message": "Welcome to the Faculty Interface",
         "user": user
     }
 
 
-# ---------------- ADMIN DASHBOARD ----------------
+# ---------------- ADMIN INTERFACE ----------------
 
 @app.get("/admin/dashboard")
 def admin_dashboard(
     user: dict = Depends(require_role("admin"))
 ):
     return {
-        "message": "Welcome to the Admin Dashboard",
+        "message": "Welcome to the Admin Interface",
         "user": user
     }
+
+
+# ---------------- AI CHAT ENDPOINT ----------------
+
+@app.post("/chat")
+def chat(
+    request: ChatRequest,
+    current_user: dict = Depends(get_authenticated_user)
+):
+
+    if not request.question.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter a question."
+        )
+
+    try:
+
+        result = ask_policy_assistant(
+            question=request.question,
+            user_role=current_user["role"]
+        )
+
+        return {
+            "success": True,
+            "question": request.question,
+            "answer": result["answer"],
+            "sources": result["sources"]
+        }
+
+    except PermissionError as error:
+
+        raise HTTPException(
+            status_code=403,
+            detail=str(error)
+        )
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+    except Exception:
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to process your question. Please try again."
+        )
