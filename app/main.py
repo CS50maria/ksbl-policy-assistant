@@ -1,8 +1,17 @@
 
-from fastapi import FastAPI, HTTPException, Depends
+from pathlib import Path
+from typing import Literal
+
+from fastapi import (
+    FastAPI,
+    HTTPException,
+    Depends,
+    UploadFile,
+    File,
+    Form
+)
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
-from typing import Literal
 
 from app.db.database import (
     initialize_database,
@@ -17,7 +26,21 @@ from app.auth.authentication import (
 )
 
 from app.rag.rag_pipeline import ask_policy_assistant
+from app.ingestion.ingest import ingest_document
 
+
+# ---------------- CONFIGURATION ----------------
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+POLICY_DIR = BASE_DIR / "data" / "policies"
+
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
+
+MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB
+
+
+# ---------------- FASTAPI INITIALIZATION ----------------
 
 app = FastAPI(
     title="KSBL Policy Assistant API",
@@ -212,6 +235,98 @@ def admin_dashboard(
         "message": "Welcome to the Admin Interface",
         "user": user
     }
+
+
+# ---------------- ADMIN POLICY DOCUMENT UPLOAD ----------------
+
+@app.post("/admin/upload-policy")
+async def upload_policy_document(
+    file: UploadFile = File(...),
+    category: Literal["academic", "faculty", "hr", "it"] = Form(...),
+    admin: dict = Depends(require_role("admin"))
+):
+
+    # Check filename
+    if not file.filename:
+        raise HTTPException(
+            status_code=400,
+            detail="Please select a document."
+        )
+
+    # Get a safe filename
+    filename = Path(
+        file.filename.replace("\\", "/")
+    ).name
+
+    file_extension = Path(filename).suffix.lower()
+
+    # Check supported file format
+    if file_extension not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF, DOCX and TXT files are supported."
+        )
+
+    # Create the selected category folder
+    category_folder = POLICY_DIR / category
+    category_folder.mkdir(parents=True, exist_ok=True)
+
+    file_path = category_folder / filename
+
+    # Prevent overwriting an existing document
+    if file_path.exists():
+        raise HTTPException(
+            status_code=409,
+            detail="A document with this filename already exists in this category."
+        )
+
+    # Read and validate file size
+    file_content = await file.read(MAX_FILE_SIZE + 1)
+
+    if not file_content:
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded document is empty."
+        )
+
+    if len(file_content) > MAX_FILE_SIZE:
+        raise HTTPException(
+            status_code=413,
+            detail="File size must not exceed 20 MB."
+        )
+
+    try:
+
+        # Save the uploaded document
+        file_path.write_bytes(file_content)
+
+        # Process document and store chunks in ChromaDB
+        result = ingest_document(
+            file_path=file_path,
+            category=category
+        )
+
+        return {
+            "success": True,
+            "message": "Policy document uploaded and processed successfully.",
+            "document_name": filename,
+            "category": category,
+            "total_chunks": result["total_chunks"]
+        }
+
+    except Exception as error:
+
+        # Remove the saved file if ingestion fails
+        if file_path.exists():
+            file_path.unlink()
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Unable to process the policy document: {str(error)}"
+        )
+
+    finally:
+        await file.close()
 
 
 # ---------------- AI CHAT ENDPOINT ----------------
