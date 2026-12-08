@@ -101,13 +101,11 @@ def login(request: LoginRequest):
     }
 
 
-# ---------------- PROTECTED USER PROFILE ----------------
+# ---------------- AUTHENTICATED USER ----------------
 
-@app.get("/auth/me")
-def get_current_user(
+def get_authenticated_user(
     credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
-
     payload = verify_access_token(credentials.credentials)
 
     if not payload:
@@ -129,4 +127,67 @@ def get_current_user(
         "name": user["full_name"],
         "email": user["email"],
         "role": user["role"]
+    }
+
+
+# ---------------- ROLE-BASED ACCESS ----------------
+
+def require_role(required_role):
+
+    def role_checker(
+        current_user: dict = Depends(get_authenticated_user)
+    ):
+        if current_user["role"] != required_role:
+            raise HTTPException(
+                status_code=403,
+                detail="You do not have permission to access this resource."
+            )
+
+        return current_user
+
+    return role_checker
+
+
+# ---------------- PROTECTED USER PROFILE ----------------
+
+@app.get("/auth/me")
+def get_current_user(
+    current_user: dict = Depends(get_authenticated_user)
+):
+    return current_user
+
+
+# ---------------- STUDENT DASHBOARD ----------------
+
+@app.get("/student/dashboard")
+def student_dashboard(
+    user: dict = Depends(require_role("student"))
+):
+    return {
+        "message": "Welcome to the Student Dashboard",
+        "user": user
+    }
+
+
+# ---------------- FACULTY DASHBOARD ----------------
+
+@app.get("/faculty/dashboard")
+def faculty_dashboard(
+    user: dict = Depends(require_role("faculty"))
+):
+    return {
+        "message": "Welcome to the Faculty Dashboard",
+        "user": user
+    }
+
+
+# ---------------- ADMIN DASHBOARD ----------------
+
+@app.get("/admin/dashboard")
+def admin_dashboard(
+    user: dict = Depends(require_role("admin"))
+):
+    return {
+        "message": "Welcome to the Admin Dashboard",
+        "user": user
     }
