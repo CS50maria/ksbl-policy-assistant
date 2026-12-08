@@ -11,7 +11,6 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
 
-# Load environment variables from project root
 load_dotenv(BASE_DIR.parent / ".env")
 
 API_BASE_URL = os.getenv(
@@ -46,6 +45,12 @@ if "user" not in st.session_state:
 if "signup_message" not in st.session_state:
     st.session_state.signup_message = None
 
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+if "pending_question" not in st.session_state:
+    st.session_state.pending_question = None
+
 
 # ---------------- API ERROR HANDLING ----------------
 
@@ -65,12 +70,24 @@ def get_error_message(response):
         return "Something went wrong. Please try again."
 
 
+# ---------------- LOGOUT ----------------
+
+def logout():
+
+    st.session_state.access_token = None
+    st.session_state.user = None
+    st.session_state.auth_mode = "Login"
+    st.session_state.messages = []
+    st.session_state.pending_question = None
+
+    st.rerun()
+
+
 # ---------------- CUSTOM CSS ----------------
 
 st.markdown("""
 <style>
 
-/* Main page */
 .stApp {
     background-color: #f5f6f8;
 }
@@ -84,23 +101,22 @@ header, footer {
     max-width: 1500px;
 }
 
-/* Left panel */
-div[data-testid="column"]:first-child {
+/* Login page panels */
+.st-key-login_layout div[data-testid="column"]:first-child {
     background: linear-gradient(145deg, #173c78, #091a40);
     border-radius: 20px 0 0 20px;
     padding: 45px 35px;
     min-height: 95vh;
 }
 
-/* Right panel */
-div[data-testid="column"]:last-child {
+.st-key-login_layout div[data-testid="column"]:last-child {
     background-color: #ffffff;
     border-radius: 0 20px 20px 0;
     padding: 45px 55px;
     min-height: 95vh;
 }
 
-/* Headings */
+/* Login headings */
 .left-heading {
     color: white;
     font-size: 34px;
@@ -158,7 +174,6 @@ div.stButton > button:hover {
     color: white;
 }
 
-/* Form submit buttons */
 div[data-testid="stFormSubmitButton"] button {
     background-color: #214d9b;
     color: white;
@@ -173,8 +188,119 @@ div[data-testid="stFormSubmitButton"] button:hover {
     color: white;
 }
 
+/* Student interface */
+.student-subtitle {
+    color: #87909e;
+    font-size: 15px;
+}
+
 </style>
 """, unsafe_allow_html=True)
+
+
+# ---------------- STUDENT INTERFACE ----------------
+
+def show_student_page():
+
+    user = st.session_state.user
+    student_name = user.get("name", "Student")
+
+    st.title("KSBL Policy Assistant")
+
+    st.markdown(
+        f"### Welcome, {student_name}!"
+    )
+
+    st.markdown(
+        '<p class="student-subtitle">'
+        'Your university policy information assistant.'
+        '</p>',
+        unsafe_allow_html=True
+    )
+
+    st.divider()
+
+    st.subheader("How can I help you today?")
+
+    st.write("Choose a question or type your own below.")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        if st.button("📅 Attendance Policy"):
+            st.session_state.pending_question = (
+                "What is the attendance policy?"
+            )
+            st.rerun()
+
+        if st.button("🎓 Grading Policy"):
+            st.session_state.pending_question = (
+                "How are grades calculated?"
+            )
+            st.rerun()
+
+    with col2:
+
+        if st.button("📝 Examination Policy"):
+            st.session_state.pending_question = (
+                "What is the examination policy?"
+            )
+            st.rerun()
+
+        if st.button("📋 Leave Policy"):
+            st.session_state.pending_question = (
+                "What is the leave policy?"
+            )
+            st.rerun()
+
+    st.divider()
+
+    # Display previous messages
+
+    for message in st.session_state.messages:
+
+        with st.chat_message(message["role"]):
+            st.write(message["content"])
+
+    # Chat input
+
+    question = st.chat_input(
+        "Ask anything about KSBL policies..."
+    )
+
+    if st.session_state.pending_question:
+        question = st.session_state.pending_question
+        st.session_state.pending_question = None
+
+    if question:
+
+        st.session_state.messages.append({
+            "role": "user",
+            "content": question
+        })
+
+        with st.chat_message("user"):
+            st.write(question)
+
+        answer = (
+            "The policy assistant interface is ready. "
+            "The AI document retrieval system will be connected "
+            "in the next development stage."
+        )
+
+        with st.chat_message("assistant"):
+            st.info(answer)
+
+        st.session_state.messages.append({
+            "role": "assistant",
+            "content": answer
+        })
+
+    st.divider()
+
+    if st.button("Logout"):
+        logout()
 
 
 # ---------------- AUTHENTICATED USER PAGE ----------------
@@ -183,285 +309,342 @@ if st.session_state.access_token:
 
     user = st.session_state.user
 
-    st.title("KSBL Policy Assistant")
+    if not user:
+        logout()
 
-    st.success(f"Welcome, {user['name']}!")
+    role = user.get("role", "").lower()
 
-    st.write(f"**Account:** {user['email']}")
-    st.write(f"**Role:** {user['role'].capitalize()}")
+    # Student interface
 
-    st.info(
-        "You are successfully logged in. "
-        "Your policy assistant dashboard will appear here."
-    )
+    if role == "student":
 
-    if st.button("Logout"):
+        try:
+            response = requests.get(
+                f"{API_BASE_URL}/student/dashboard",
+                headers={
+                    "Authorization": (
+                        f"Bearer {st.session_state.access_token}"
+                    )
+                },
+                timeout=10
+            )
 
-        st.session_state.access_token = None
-        st.session_state.user = None
-        st.session_state.auth_mode = "Login"
+            if response.status_code == 200:
+                show_student_page()
 
-        st.rerun()
+            elif response.status_code == 401:
+                st.error("Your session has expired. Please log in again.")
+                logout()
+
+            elif response.status_code == 403:
+                st.error("You do not have permission to access this page.")
+                logout()
+
+            else:
+                st.error(get_error_message(response))
+
+                if st.button("Logout"):
+                    logout()
+
+        except requests.exceptions.RequestException:
+            st.error("Unable to connect to the backend server.")
+
+            if st.button("Logout"):
+                logout()
+
+    # Faculty interface - to be developed
+
+    elif role == "faculty":
+
+        st.title("KSBL Policy Assistant")
+        st.success(f"Welcome, {user['name']}!")
+
+        st.info(
+            "The Faculty Policy Assistant interface "
+            "will be developed next."
+        )
+
+        if st.button("Logout"):
+            logout()
+
+    # Admin interface - to be developed
+
+    elif role == "admin":
+
+        st.title("KSBL Policy Assistant")
+        st.success(f"Welcome, {user['name']}!")
+
+        st.info(
+            "The Admin interface will be developed later."
+        )
+
+        if st.button("Logout"):
+            logout()
+
+    else:
+        st.error("Invalid account role.")
+        logout()
 
 
 # ---------------- LOGIN / SIGNUP PAGE ----------------
 
 else:
 
-    left, right = st.columns([1, 1], gap="small")
+    with st.container(key="login_layout"):
 
+        left, right = st.columns([1, 1], gap="small")
 
-    # ---------------- LEFT PANEL ----------------
+        # ---------------- LEFT PANEL ----------------
 
-    with left:
+        with left:
 
-        st.write("")
+            st.write("")
 
-        if LOGO_PATH.exists():
-            st.image(str(LOGO_PATH), width=145)
-        else:
-            st.markdown(
-                "<h2 style='color:white;'>KSBL</h2>",
-                unsafe_allow_html=True
-            )
-
-        st.markdown("""
-            <div class="left-heading">
-                Your KSBL policies.<br>
-                Clear answers.
-            </div>
-
-            <div class="left-description">
-                Your AI-powered policy assistant.
-                Get quick, reliable answers to your questions
-                using KSBL's organizational documents and guidelines.
-            </div>
-
-            <div class="left-features">
-                ✓ Ask questions in natural language<br>
-                ✓ Find relevant policies and guidelines<br>
-                ✓ Get answers with document references<br>
-                ✓ Access information based on your role
-            </div>
-        """, unsafe_allow_html=True)
-
-
-    # ---------------- RIGHT PANEL ----------------
-
-    with right:
-
-        st.write("")
-        st.write("")
-        st.write("")
-        st.write("")
-
-
-        # ---------------- LOGIN ----------------
-
-        if st.session_state.auth_mode == "Login":
+            if LOGO_PATH.exists():
+                st.image(str(LOGO_PATH), width=145)
+            else:
+                st.markdown(
+                    "<h2 style='color:white;'>KSBL</h2>",
+                    unsafe_allow_html=True
+                )
 
             st.markdown("""
-                <div class="right-heading">
-                    Welcome back
+                <div class="left-heading">
+                    Your KSBL policies.<br>
+                    Clear answers.
                 </div>
-                <div class="right-description">
-                    Sign in to access the KSBL Policy Assistant.
+
+                <div class="left-description">
+                    Your AI-powered policy assistant.
+                    Get quick, reliable answers to your questions
+                    using KSBL's organizational documents and guidelines.
+                </div>
+
+                <div class="left-features">
+                    ✓ Ask questions in natural language<br>
+                    ✓ Find relevant policies and guidelines<br>
+                    ✓ Get answers with document references<br>
+                    ✓ Access information based on your role
                 </div>
             """, unsafe_allow_html=True)
 
-            if st.session_state.signup_message:
-                st.success(st.session_state.signup_message)
-                st.session_state.signup_message = None
+        # ---------------- RIGHT PANEL ----------------
 
-            with st.form("login_form"):
+        with right:
 
-                email = st.text_input(
-                    "Institutional Email",
-                    placeholder="you@ksbl.edu.pk"
-                )
+            st.write("")
+            st.write("")
+            st.write("")
+            st.write("")
 
-                password = st.text_input(
-                    "Password",
-                    type="password",
-                    placeholder="Enter your password"
-                )
+            # ---------------- LOGIN ----------------
 
-                login_button = st.form_submit_button("Sign in")
+            if st.session_state.auth_mode == "Login":
 
-                if login_button:
+                st.markdown("""
+                    <div class="right-heading">
+                        Welcome back
+                    </div>
+                    <div class="right-description">
+                        Sign in to access the KSBL Policy Assistant.
+                    </div>
+                """, unsafe_allow_html=True)
 
-                    if not email or not password:
-                        st.warning(
-                            "Please enter your email and password."
-                        )
+                if st.session_state.signup_message:
+                    st.success(st.session_state.signup_message)
+                    st.session_state.signup_message = None
 
-                    else:
+                with st.form("login_form"):
 
-                        try:
-                            response = requests.post(
-                                f"{API_BASE_URL}/auth/login",
-                                json={
-                                    "email": email,
-                                    "password": password
-                                },
-                                timeout=10
+                    email = st.text_input(
+                        "Institutional Email",
+                        placeholder="you@ksbl.edu.pk"
+                    )
+
+                    password = st.text_input(
+                        "Password",
+                        type="password",
+                        placeholder="Enter your password"
+                    )
+
+                    login_button = st.form_submit_button("Sign in")
+
+                    if login_button:
+
+                        if not email or not password:
+                            st.warning(
+                                "Please enter your email and password."
                             )
 
-                            if response.status_code == 200:
+                        else:
 
-                                data = response.json()
-
-                                st.session_state.access_token = (
-                                    data["access_token"]
+                            try:
+                                response = requests.post(
+                                    f"{API_BASE_URL}/auth/login",
+                                    json={
+                                        "email": email,
+                                        "password": password
+                                    },
+                                    timeout=10
                                 )
 
-                                st.session_state.user = data["user"]
+                                if response.status_code == 200:
 
-                                st.rerun()
+                                    data = response.json()
 
-                            else:
-                                st.error(get_error_message(response))
+                                    st.session_state.access_token = (
+                                        data["access_token"]
+                                    )
 
-                        except requests.exceptions.ConnectionError:
-                            st.error(
-                                "Cannot connect to the server. "
-                                "Please try again later."
-                            )
+                                    st.session_state.user = data["user"]
 
-                        except requests.exceptions.Timeout:
-                            st.error(
-                                "The server took too long to respond."
-                            )
+                                    st.rerun()
 
-                        except (requests.exceptions.RequestException,
-                                ValueError, KeyError):
-                            st.error(
-                                "Unable to process login. Please try again."
-                            )
+                                else:
+                                    st.error(get_error_message(response))
 
-
-            st.markdown(
-                "<p style='text-align:center; color:#87909e;'>"
-                "Don't have an account?</p>",
-                unsafe_allow_html=True
-            )
-
-            if st.button("Sign up"):
-                st.session_state.auth_mode = "Signup"
-                st.rerun()
-
-
-        # ---------------- SIGNUP ----------------
-
-        else:
-
-            st.markdown("""
-                <div class="right-heading">
-                    Create an account
-                </div>
-                <div class="right-description">
-                    Register to access KSBL policies and guidelines.
-                </div>
-            """, unsafe_allow_html=True)
-
-            with st.form("signup_form"):
-
-                name = st.text_input(
-                    "Full Name",
-                    placeholder="Enter your full name"
-                )
-
-                email = st.text_input(
-                    "Institutional Email",
-                    placeholder="you@ksbl.edu.pk"
-                )
-
-                role = st.selectbox(
-                    "Account Type",
-                    ["Student", "Faculty"]
-                )
-
-                password = st.text_input(
-                    "Create Password",
-                    type="password"
-                )
-
-                confirm_password = st.text_input(
-                    "Confirm Password",
-                    type="password"
-                )
-
-                signup_button = st.form_submit_button(
-                    "Create account"
-                )
-
-                if signup_button:
-
-                    if not all([
-                        name, email, password, confirm_password
-                    ]):
-                        st.warning("Please complete all fields.")
-
-                    elif password != confirm_password:
-                        st.error("Passwords do not match.")
-
-                    elif len(password) < 8:
-                        st.error(
-                            "Password must be at least 8 characters."
-                        )
-
-                    else:
-
-                        try:
-                            response = requests.post(
-                                f"{API_BASE_URL}/auth/signup",
-                                json={
-                                    "full_name": name,
-                                    "email": email,
-                                    "password": password,
-                                    "role": role.lower()
-                                },
-                                timeout=10
-                            )
-
-                            if response.status_code == 200:
-
-                                st.session_state.signup_message = (
-                                    "Account created successfully! "
-                                    "Please log in."
+                            except requests.exceptions.ConnectionError:
+                                st.error(
+                                    "Cannot connect to the server. "
+                                    "Please try again later."
                                 )
 
-                                st.session_state.auth_mode = "Login"
+                            except requests.exceptions.Timeout:
+                                st.error(
+                                    "The server took too long to respond."
+                                )
 
-                                st.rerun()
+                            except (
+                                requests.exceptions.RequestException,
+                                ValueError,
+                                KeyError
+                            ):
+                                st.error(
+                                    "Unable to process login. Please try again."
+                                )
 
-                            else:
-                                st.error(get_error_message(response))
+                st.markdown(
+                    "<p style='text-align:center; color:#87909e;'>"
+                    "Don't have an account?</p>",
+                    unsafe_allow_html=True
+                )
 
-                        except requests.exceptions.ConnectionError:
+                if st.button("Sign up"):
+                    st.session_state.auth_mode = "Signup"
+                    st.rerun()
+
+            # ---------------- SIGNUP ----------------
+
+            else:
+
+                st.markdown("""
+                    <div class="right-heading">
+                        Create an account
+                    </div>
+                    <div class="right-description">
+                        Register to access KSBL policies and guidelines.
+                    </div>
+                """, unsafe_allow_html=True)
+
+                with st.form("signup_form"):
+
+                    name = st.text_input(
+                        "Full Name",
+                        placeholder="Enter your full name"
+                    )
+
+                    email = st.text_input(
+                        "Institutional Email",
+                        placeholder="you@ksbl.edu.pk"
+                    )
+
+                    role = st.selectbox(
+                        "Account Type",
+                        ["Student", "Faculty"]
+                    )
+
+                    password = st.text_input(
+                        "Create Password",
+                        type="password"
+                    )
+
+                    confirm_password = st.text_input(
+                        "Confirm Password",
+                        type="password"
+                    )
+
+                    signup_button = st.form_submit_button(
+                        "Create account"
+                    )
+
+                    if signup_button:
+
+                        if not all([
+                            name, email, password, confirm_password
+                        ]):
+                            st.warning("Please complete all fields.")
+
+                        elif password != confirm_password:
+                            st.error("Passwords do not match.")
+
+                        elif len(password) < 8:
                             st.error(
-                                "Cannot connect to the server. "
-                                "Please try again later."
+                                "Password must be at least 8 characters."
                             )
 
-                        except requests.exceptions.Timeout:
-                            st.error(
-                                "The server took too long to respond."
-                            )
+                        else:
 
-                        except (requests.exceptions.RequestException,
-                                ValueError):
-                            st.error(
-                                "Unable to create account. Please try again."
-                            )
+                            try:
+                                response = requests.post(
+                                    f"{API_BASE_URL}/auth/signup",
+                                    json={
+                                        "full_name": name,
+                                        "email": email,
+                                        "password": password,
+                                        "role": role.lower()
+                                    },
+                                    timeout=10
+                                )
 
+                                if response.status_code == 200:
 
-            st.markdown(
-                "<p style='text-align:center; color:#87909e;'>"
-                "Already have an account?</p>",
-                unsafe_allow_html=True
-            )
+                                    st.session_state.signup_message = (
+                                        "Account created successfully! "
+                                        "Please log in."
+                                    )
 
-            if st.button("Back to Login"):
-                st.session_state.auth_mode = "Login"
-                st.rerun()
+                                    st.session_state.auth_mode = "Login"
+
+                                    st.rerun()
+
+                                else:
+                                    st.error(get_error_message(response))
+
+                            except requests.exceptions.ConnectionError:
+                                st.error(
+                                    "Cannot connect to the server. "
+                                    "Please try again later."
+                                )
+
+                            except requests.exceptions.Timeout:
+                                st.error(
+                                    "The server took too long to respond."
+                                )
+
+                            except (
+                                requests.exceptions.RequestException,
+                                ValueError
+                            ):
+                                st.error(
+                                    "Unable to create account. Please try again."
+                                )
+
+                st.markdown(
+                    "<p style='text-align:center; color:#87909e;'>"
+                    "Already have an account?</p>",
+                    unsafe_allow_html=True
+                )
+
+                if st.button("Back to Login"):
+                    st.session_state.auth_mode = "Login"
+                    st.rerun()
