@@ -32,24 +32,12 @@ from pathlib import Path
 from app.ingestion.vector_store import get_collection
 from app.rag import answer_generator, retriever
 from app.rag.rag_pipeline import ROLE_PERMISSIONS, ask_policy_assistant
+from app.rag.refusal import is_refusal
 
 
 EVAL_DIR = Path(__file__).resolve().parent
 EVAL_SET = EVAL_DIR / "eval_set.json"
 RESULTS_DIR = EVAL_DIR / "results"
-
-# Phrases that show the assistant declined to answer
-REFUSAL_PHRASES = [
-    "not available", "unavailable", "could not find", "couldn't find",
-    "cannot find", "can't find", "unable to find", "does not contain",
-    "doesn't contain", "does not include", "doesn't include",
-    "does not mention", "doesn't mention", "not mentioned", "no information",
-    "not provided", "not specified", "not covered", "not in the provided",
-    "no relevant", "not found", "do not have information",
-    "don't have information", "not able to provide", "cannot provide",
-    "can't provide", "cannot answer", "can't answer"
-]
-
 
 def normalize(text):
     return (
@@ -66,10 +54,6 @@ def contains_group(answer, group):
     """A keyword group is a string or a list of alternatives."""
     options = group if isinstance(group, list) else [group]
     return any(normalize(option) in answer for option in options)
-
-
-def is_refusal(answer):
-    return any(phrase in answer for phrase in REFUSAL_PHRASES)
 
 
 def percentile(values, fraction):
@@ -99,7 +83,8 @@ def run_question(item, retrieval_only):
     else:
         result = ask_policy_assistant(item["question"], role)
         answer = result["answer"]
-        sources = result["sources"]
+        # Score what the search found, even when the model then refused
+        sources = result["retrieved_sources"]
 
     latency = time.perf_counter() - started
     text = normalize(answer)

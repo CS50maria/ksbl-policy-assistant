@@ -1,7 +1,12 @@
 
+import html
+import json
 import os
-import streamlit as st
+
+import pandas as pd
 import requests
+import streamlit as st
+from streamlit.runtime.scriptrunner_utils.exceptions import ScriptControlException
 
 from pathlib import Path
 from urllib.parse import quote
@@ -20,6 +25,7 @@ API_BASE_URL = os.getenv(
 ).rstrip("/")
 
 LOGO_PATH = BASE_DIR / "assets" / "ksbl_logo.png"
+AVATAR_PATH = BASE_DIR / "assets" / "ksbl_avatar.png"
 
 
 # ---------------- PAGE CONFIG ----------------
@@ -42,7 +48,8 @@ defaults = {
     "messages": [],
     "pending_question": None,
     "uploader_key": 0,
-    "admin_messages": []
+    "admin_messages": [],
+    "document_cache": {}
 }
 
 for key, value in defaults.items():
@@ -81,9 +88,11 @@ def logout():
     st.session_state.messages = []
     st.session_state.pending_question = None
     st.session_state.admin_messages = []
+    st.session_state.document_cache = {}
 
-    # The topic picker owns this key; it may be removed but not reassigned
-    st.session_state.pop("selected_topic", None)
+    # Widgets own these keys; they may be removed but not reassigned
+    for key in ("selected_topic", "admin_section", "activity_days"):
+        st.session_state.pop(key, None)
 
     st.rerun()
 
@@ -172,93 +181,219 @@ FACULTY_TOPICS = {
     ]
 }
 
+# The admin can ask about every category, e.g. to check a new upload
+ADMIN_TOPICS = {
+    "🎓 Academic": STUDENT_TOPICS["📅 Attendance"] + STUDENT_TOPICS["🎖️ Scholarships"][:1],
+    "📚 Faculty": FACULTY_TOPICS["📚 Teaching Load"] + FACULTY_TOPICS["🔬 Research"][:1],
+    "👥 HR": FACULTY_TOPICS["👥 HR"],
+    "💻 IT": FACULTY_TOPICS["💻 IT & Wi-Fi"]
+}
+
 
 # ---------------- CHAT API ----------------
 
-def send_chat_message(question):
-    """Ask the backend. Returns (result, error_message); one of them is None."""
+# How many earlier messages go with each question (for follow-ups)
+HISTORY_TO_SEND = 4
 
-    token = st.session_state.access_token
+
+def auth_header():
+    return {"Authorization": f"Bearer {st.session_state.access_token}"}
+
+
+def recent_history(history, before):
+    """The last few successful messages before the given message."""
+
+    earlier = []
+
+    for item in history:
+        if item is before:
+            break
+        if not item.get("error"):
+            earlier.append({"role": item["role"], "content": item["content"]})
+
+    return earlier[-HISTORY_TO_SEND:]
+
+
+def stream_chat_message(question, history, outcome):
+    """
+    Ask the backend and yield the answer text piece by piece.
+    When it finishes, outcome holds {"result": {...}} or {"error": "..."}.
+    """
 
     try:
 
-        response = requests.post(
-            f"{API_BASE_URL}/chat",
-            headers={
-                "Authorization": f"Bearer {token}"
-            },
-            json={
-                "question": question
-            },
-            timeout=120
-        )
+        with requests.post(
+            f"{API_BASE_URL}/chat/stream",
+            headers=auth_header(),
+            json={"question": question, "history": history},
+            stream=True,
+            timeout=(10, 240)
+        ) as response:
 
-        if response.status_code == 401:
-            st.error("Your session has expired. Please log in again.")
-            logout()
+            if response.status_code == 401:
+                outcome["expired"] = True
+                outcome["error"] = "Your session has expired. Please log in again."
+                return
 
-        if response.status_code == 403:
-            return None, "You do not have permission to access this resource."
+            if response.status_code != 200:
+                outcome["error"] = get_error_message(response)
+                return
 
-        if response.status_code != 200:
-            return None, get_error_message(response)
+            for line in response.iter_lines(decode_unicode=True):
 
-        return response.json(), None
+                if not line:
+                    continue
+
+                event = json.loads(line)
+
+                if event["type"] == "token":
+                    yield event["text"]
+                elif event["type"] == "done":
+                    outcome["result"] = event
+                else:
+                    outcome["error"] = event.get(
+                        "detail", "Unable to process your question."
+                    )
 
     except requests.exceptions.Timeout:
-        return None, "The AI response took too long. Please try again."
+        outcome["error"] = "The AI response took too long. Please try again."
 
     except requests.exceptions.ConnectionError:
-        return None, "Cannot connect to the backend server."
+        outcome["error"] = "Cannot connect to the backend server."
 
-    except (requests.exceptions.RequestException, ValueError):
-        return None, "Unable to process your question. Please try again."
+    except (requests.exceptions.RequestException, ValueError, KeyError):
+        outcome["error"] = "Unable to process your question. Please try again."
+
+    if "result" not in outcome and "error" not in outcome:
+        outcome["error"] = "The answer was interrupted. Please try again."
+
+
+def send_feedback(log_id, widget_key):
+    """Called when a thumbs button is clicked."""
+
+    value = st.session_state.get(widget_key)
+
+    if value is None:
+        return
+
+    try:
+        requests.post(
+            f"{API_BASE_URL}/chat/feedback",
+            headers=auth_header(),
+            json={"log_id": log_id, "rating": 1 if value == 1 else -1},
+            timeout=10
+        )
+    except requests.exceptions.RequestException:
+        pass  # feedback is optional; never interrupt the chat for it
+
+
+def fetch_document(category, document_name):
+    """Download a cited policy file (role-checked by the backend)."""
+
+    cache = st.session_state.document_cache
+    key = f"{category}/{document_name}"
+
+    if key not in cache:
+        try:
+            response = requests.get(
+                f"{API_BASE_URL}/documents/{category}/{quote(document_name)}",
+                headers=auth_header(),
+                timeout=30
+            )
+            cache[key] = response.content if response.status_code == 200 else None
+        except requests.exceptions.RequestException:
+            cache[key] = None
+
+    return cache[key]
 
 
 # ---------------- DISPLAY CHAT HISTORY ----------------
 
-def render_message(message):
+def avatar_for(role):
+
+    if role == "assistant":
+        return str(AVATAR_PATH) if AVATAR_PATH.exists() else ":material/school:"
+
+    return ":material/person:"
+
+
+def render_sources(sources, message_index):
+
+    st.markdown("**Sources**")
+
+    for number, source in enumerate(sources):
+
+        document = source.get("document_name", "Unknown document")
+        category = source.get("category", "")
+        page = source.get("page")
+
+        label = f"📄 {document}"
+        if page is not None:
+            label += f" — page {page}"
+        if source.get("section"):
+            label += f" · {source['section']}"
+
+        with st.expander(label):
+
+            if source.get("passage"):
+                st.caption("The policy text this answer is based on:")
+                passage = html.escape(source["passage"]).replace("\n", "<br>")
+                st.markdown(
+                    f'<div class="policy-passage">{passage}</div>',
+                    unsafe_allow_html=True
+                )
+
+            button_key = f"open_{message_index}_{number}"
+            cache_key = f"{category}/{document}"
+
+            if cache_key in st.session_state.document_cache:
+
+                data = st.session_state.document_cache[cache_key]
+
+                if data:
+                    st.download_button(
+                        f"Download {document}",
+                        data=data,
+                        file_name=document,
+                        key=f"download_{message_index}_{number}"
+                    )
+                else:
+                    st.caption("This document is no longer available.")
+
+            elif st.button("Get the full document", key=button_key):
+                fetch_document(category, document)
+                st.rerun()
+
+
+def render_message(message, index):
 
     if message.get("error"):
         st.error(message["content"])
         return
 
-    st.write(message["content"])
+    st.markdown(message["content"])
 
-    # Display policy citations
-    sources = message.get("sources", [])
+    if message.get("sources"):
+        render_sources(message["sources"], index)
 
-    if sources:
+    if message["role"] == "assistant" and message.get("log_id"):
 
-        st.markdown("**Sources:**")
+        widget_key = f"feedback_{message['log_id']}"
 
-        for source in sources:
-
-            document = source.get(
-                "document_name", "Unknown document"
-            )
-
-            page = source.get("page")
-
-            category = source.get("category", "")
-
-            citation = f"📄 {document}"
-
-            if page is not None:
-                citation += f" — Page {page}"
-
-            if category:
-                citation += f" ({category})"
-
-            st.caption(citation)
+        st.feedback(
+            "thumbs",
+            key=widget_key,
+            on_change=send_feedback,
+            args=(message["log_id"], widget_key)
+        )
 
 
 def display_messages():
 
-    for message in st.session_state.messages:
+    for index, message in enumerate(st.session_state.messages):
 
-        with st.chat_message(message["role"]):
-            render_message(message)
+        with st.chat_message(message["role"], avatar=avatar_for(message["role"])):
+            render_message(message, index)
 
 
 # ---------------- PROCESS USER QUESTION ----------------
@@ -283,82 +418,104 @@ def process_question(question):
 
     history.append(user_message)
 
-    with st.chat_message("user"):
-        st.write(question)
+    with st.chat_message("user", avatar=avatar_for("user")):
+        st.markdown(question)
 
-    with st.chat_message("assistant"):
+    outcome = {}
+    earlier = recent_history(history, user_message)
+    visible = True
 
-        with st.spinner("Searching policies and generating your answer..."):
+    with st.chat_message("assistant", avatar=avatar_for("assistant")):
 
-            result, error = send_chat_message(question)
+        placeholder = st.empty()
+        placeholder.caption("Searching the policies...")
+        text = ""
 
-            if result:
-                message = {
-                    "role": "assistant",
-                    "content": result.get("answer", "No answer was returned."),
-                    "sources": result.get("sources", [])
-                }
-            else:
-                message = {
-                    "role": "assistant",
-                    "content": error,
-                    "error": True
-                }
+        # Show the answer while it is being written. If the user sends
+        # another question meanwhile, Streamlit stops this run at the next
+        # screen update. Then keep reading the answer without showing it,
+        # so it can still be saved; the newer run will display it.
+        for piece in stream_chat_message(question, earlier, outcome):
 
-            # Put the reply right after its own question
-            position = next(
-                i for i, item in enumerate(history) if item is user_message
-            )
-            history.insert(position + 1, message)
+            text += piece
 
-        render_message(message)
+            if visible:
+                try:
+                    placeholder.markdown(text + " ▌")
+                except ScriptControlException:
+                    visible = False
 
-    # Redraw so answers to earlier questions that arrived meanwhile show up
+    if "result" in outcome:
+        result = outcome["result"]
+        message = {
+            "role": "assistant",
+            "content": result.get("answer") or "No answer was returned.",
+            "sources": result.get("sources", []),
+            "log_id": result.get("log_id")
+        }
+    else:
+        message = {
+            "role": "assistant",
+            "content": outcome["error"],
+            "error": True
+        }
+
+    # Put the reply right after its own question
+    position = next(
+        i for i, item in enumerate(history) if item is user_message
+    )
+    history.insert(position + 1, message)
+
+    if not visible:
+        return  # a newer run owns the screen now
+
+    if outcome.get("expired"):
+        logout()
+
+    # Redraw with sources and feedback buttons, and show answers to earlier
+    # questions that arrived meanwhile
     st.rerun()
 
 
-# ---------------- STUDENT / FACULTY CHAT ----------------
+# ---------------- PAGE HEADER ----------------
 
-def show_chat_page(role):
+def show_header(subtitle):
 
     user = st.session_state.user
 
-    if role == "student":
+    with st.container(key="app_header"):
 
-        name = user.get("name", "Student")
+        logo, title, account = st.columns([1, 7, 2], vertical_alignment="center")
 
-        subtitle = "Your university policy information assistant."
+        if AVATAR_PATH.exists():
+            logo.image(str(AVATAR_PATH), width=56)
 
-        topics = STUDENT_TOPICS
+        title.markdown(
+            f'<div class="header-title">KSBL Policy Assistant</div>'
+            f'<div class="header-subtitle">{html.escape(subtitle)}</div>',
+            unsafe_allow_html=True
+        )
 
-        chat_placeholder = "Ask anything about KSBL policies..."
+        with account:
+            st.markdown(
+                f'<div class="header-user">{html.escape(user.get("name", ""))}'
+                f'<br><span>{html.escape(user.get("role", "").capitalize())}</span></div>',
+                unsafe_allow_html=True
+            )
+            if st.button("Logout", key="header_logout"):
+                logout()
 
-    else:
 
-        name = user.get("name", "Faculty Member")
+# ---------------- CHAT AREA (SHARED) ----------------
 
-        subtitle = "Your faculty policy information assistant."
-
-        topics = FACULTY_TOPICS
-
-        chat_placeholder = "Ask anything about faculty policies..."
-
-    st.title("KSBL Policy Assistant")
-
-    st.markdown(f"### Welcome, {name}!")
-
-    st.markdown(
-        f'<p class="student-subtitle">{subtitle}</p>',
-        unsafe_allow_html=True
-    )
-
-    st.divider()
+def show_chat(topics, placeholder):
 
     st.subheader("How can I help you today?")
 
-    st.write("Pick a topic, or type your own question below.")
+    st.write("Pick a topic, or type your own question below. "
+             "You can ask follow-up questions too.")
 
-    # A topic from the other role's list can't be selected here
+    # A topic from another role's list can't be selected here
     if st.session_state.get("selected_topic") not in topics:
         st.session_state.pop("selected_topic", None)
 
@@ -383,11 +540,16 @@ def show_chat_page(role):
 
     st.divider()
 
+    if st.session_state.messages:
+        if st.button("Clear conversation", key="clear_chat", type="tertiary"):
+            st.session_state.messages = []
+            st.rerun()
+
     # Display previous conversation
     display_messages()
 
     # Chat input
-    question = st.chat_input(chat_placeholder)
+    question = st.chat_input(placeholder)
 
     # Handle suggested questions
     if st.session_state.pending_question:
@@ -399,26 +561,26 @@ def show_chat_page(role):
     if question:
         process_question(question)
 
-    st.divider()
 
-    if st.button("Logout"):
-        logout()
+# ---------------- STUDENT / FACULTY CHAT ----------------
+
+def show_chat_page(role):
+
+    name = st.session_state.user.get("name", "")
+
+    if role == "student":
+        show_header("Your university policy information assistant")
+        st.markdown(f"### Welcome, {html.escape(name)}!")
+        show_chat(STUDENT_TOPICS, "Ask anything about KSBL policies...")
+    else:
+        show_header("Your faculty policy information assistant")
+        st.markdown(f"### Welcome, {html.escape(name)}!")
+        show_chat(FACULTY_TOPICS, "Ask anything about faculty, HR or IT policies...")
 
 
-# ---------------- ADMIN INTERFACE ----------------
+# ---------------- ADMIN: DOCUMENTS ----------------
 
-def show_admin_page():
-
-    user = st.session_state.user
-    admin_name = user.get("name", "Administrator")
-
-    st.title("KSBL Policy Assistant")
-    st.markdown(f"### Welcome, {admin_name}!")
-    st.caption("Administrator interface")
-
-    st.divider()
-
-    # ---------------- POLICY DOCUMENT UPLOAD ----------------
+def show_admin_documents():
 
     st.subheader("Policy Document Management")
 
@@ -427,13 +589,10 @@ def show_admin_page():
         "to the AI Policy Assistant."
     )
 
-    token = st.session_state.access_token
-    auth_header = {"Authorization": f"Bearer {token}"}
-
     category = st.selectbox(
         "Select Policy Category",
         ["academic", "faculty", "hr", "it"],
-        format_func=lambda value: value.capitalize()
+        format_func=lambda value: value.upper() if value in ("hr", "it") else value.capitalize()
     )
 
     # Changing this key gives a fresh, empty file uploader after each upload
@@ -467,7 +626,7 @@ def show_admin_page():
 
                     response = requests.post(
                         f"{API_BASE_URL}/admin/upload-policy",
-                        headers=auth_header,
+                        headers=auth_header(),
                         data={
                             "category": category
                         },
@@ -528,15 +687,13 @@ def show_admin_page():
 
     st.divider()
 
-    # ---------------- UPLOADED DOCUMENTS ----------------
-
     st.subheader("Uploaded Documents")
 
     try:
 
         response = requests.get(
             f"{API_BASE_URL}/admin/policies",
-            headers=auth_header,
+            headers=auth_header(),
             timeout=10
         )
 
@@ -579,7 +736,7 @@ def show_admin_page():
                     response = requests.delete(
                         f"{API_BASE_URL}/admin/policies/"
                         f"{doc_category}/{quote(name)}",
-                        headers=auth_header,
+                        headers=auth_header(),
                         timeout=30
                     )
 
@@ -600,25 +757,210 @@ def show_admin_page():
 
                 st.rerun()
 
-    st.divider()
 
-    # ---------------- USER MANAGEMENT ----------------
+# ---------------- ADMIN: ACTIVITY (MONITORING) ----------------
+
+def show_admin_activity():
+
+    st.subheader("Activity")
+
+    days = st.segmented_control(
+        "Period", [7, 30, 90], default=30, key="activity_days",
+        format_func=lambda d: f"Last {d} days"
+    ) or 30
+
+    try:
+        response = requests.get(
+            f"{API_BASE_URL}/admin/activity",
+            headers=auth_header(),
+            params={"days": days},
+            timeout=10
+        )
+        data = response.json() if response.status_code == 200 else None
+    except (requests.exceptions.RequestException, ValueError):
+        data = None
+
+    if data is None:
+        st.error("Unable to load activity.")
+        return
+
+    totals = data["totals"]
+    questions = totals["questions"]
+
+    if not questions:
+        st.info("No questions have been asked in this period yet.")
+        return
+
+    rated = totals["helpful"] + totals["not_helpful"]
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Questions", questions)
+    c2.metric("Answered from policies", f"{100 * totals['answered'] / questions:.0f}%")
+    c3.metric("Average response time", f"{totals['avg_latency_ms'] / 1000:.1f} s")
+    c4.metric(
+        "Rated helpful",
+        f"{100 * totals['helpful'] / rated:.0f}%" if rated else "No ratings",
+        help=f"{totals['helpful']} 👍 and {totals['not_helpful']} 👎"
+    )
+
+    if totals["errors"]:
+        st.warning(f"{totals['errors']} question(s) failed with an error. "
+                   "Check the backend terminal for details.")
+
+    if data["per_day"]:
+        st.markdown("**Questions per day**")
+        chart = pd.DataFrame(data["per_day"]).set_index("day")
+        chart["not answered"] = chart["questions"] - chart["answered"]
+        st.bar_chart(chart[["answered", "not answered"]], color=["#214d9b", "#f5a623"])
+
+    left, right = st.columns(2)
+
+    with left:
+        st.markdown("**Questions the policies didn't answer**")
+        st.caption("Gaps to fill: add or update a policy document.")
+        if data["unanswered"]:
+            st.dataframe(
+                pd.DataFrame(data["unanswered"])[["question", "role", "created_at"]],
+                hide_index=True, width="stretch"
+            )
+        else:
+            st.caption("None. 🎉")
+
+    with right:
+        st.markdown("**Answers rated not helpful**")
+        st.caption("Worth checking against the policy.")
+        if data["not_helpful"]:
+            st.dataframe(
+                pd.DataFrame(data["not_helpful"])[["question", "role", "created_at"]],
+                hide_index=True, width="stretch"
+            )
+        else:
+            st.caption("None.")
+
+    with st.expander("Recent questions"):
+        recent = pd.DataFrame(data["recent"])
+        recent["answered"] = recent["answered"].map({1: "yes", 0: "no"})
+        recent["feedback"] = recent["feedback"].map({1: "👍", -1: "👎"}).fillna("")
+        recent["seconds"] = (recent["latency_ms"] / 1000).round(1)
+        st.dataframe(
+            recent[["created_at", "role", "question", "answered", "seconds", "feedback"]],
+            hide_index=True, width="stretch"
+        )
+
+
+# ---------------- ADMIN: USERS ----------------
+
+def show_admin_users():
 
     st.subheader("User Management")
+    st.write("Deactivated users can't log in or ask questions until "
+             "they are activated again.")
 
-    st.write(
-        "Manage student and faculty accounts, including "
-        "activating and deactivating accounts."
-    )
+    try:
+        response = requests.get(
+            f"{API_BASE_URL}/admin/users",
+            headers=auth_header(),
+            timeout=10
+        )
+        users = response.json()["users"] if response.status_code == 200 else None
+    except (requests.exceptions.RequestException, ValueError, KeyError):
+        users = None
 
-    st.info(
-        "User management functionality will be implemented later."
-    )
+    if users is None:
+        st.error("Unable to load users.")
+        return
 
-    st.divider()
+    for kind, text in st.session_state.admin_messages:
+        (st.success if kind == "success" else st.error)(text)
 
-    if st.button("Logout"):
-        logout()
+    search = st.text_input("Search", placeholder="Name or email",
+                           label_visibility="collapsed")
+
+    if search:
+        needle = search.lower()
+        users = [u for u in users
+                 if needle in u["full_name"].lower() or needle in u["email"].lower()]
+
+    me = st.session_state.user.get("id")
+
+    header = st.columns([3, 4, 1.5, 1.5, 1.6])
+    for column, label in zip(header, ["Name", "Email", "Role", "Status", ""]):
+        column.markdown(f"**{label}**")
+
+    for user in users:
+
+        name, email, role, status, action = st.columns([3, 4, 1.5, 1.5, 1.6],
+                                                       vertical_alignment="center")
+        name.write(user["full_name"])
+        email.write(user["email"])
+        role.write(user["role"].capitalize())
+        status.write("🟢 Active" if user["is_active"] else "⚪ Inactive")
+
+        if user["id"] == me:
+            action.caption("You")
+            continue
+
+        label = "Deactivate" if user["is_active"] else "Activate"
+
+        if action.button(label, key=f"user_{user['id']}"):
+
+            try:
+                response = requests.patch(
+                    f"{API_BASE_URL}/admin/users/{user['id']}",
+                    headers=auth_header(),
+                    json={"is_active": not user["is_active"]},
+                    timeout=10
+                )
+                st.session_state.admin_messages = [(
+                    "success" if response.status_code == 200 else "error",
+                    response.json().get("message") if response.status_code == 200
+                    else get_error_message(response)
+                )]
+            except requests.exceptions.RequestException:
+                st.session_state.admin_messages = [
+                    ("error", "Unable to connect to the backend.")
+                ]
+
+            st.rerun()
+
+
+# ---------------- ADMIN INTERFACE ----------------
+
+ADMIN_SECTIONS = ["📄 Documents", "💬 Ask", "📊 Activity", "👥 Users"]
+
+
+def clear_admin_messages():
+    st.session_state.admin_messages = []
+
+
+def show_admin_page():
+
+    show_header("Administrator")
+
+    section = st.segmented_control(
+        "Section",
+        ADMIN_SECTIONS,
+        default=ADMIN_SECTIONS[0],
+        key="admin_section",
+        label_visibility="collapsed",
+        on_change=clear_admin_messages
+    ) or ADMIN_SECTIONS[0]
+
+    st.write("")
+
+    if section == "📄 Documents":
+        show_admin_documents()
+
+    elif section == "💬 Ask":
+        st.caption("Ask about any category (academic, faculty, HR and IT), "
+                   "for example to check a document you just uploaded.")
+        show_chat(ADMIN_TOPICS, "Ask about any KSBL policy...")
+
+    elif section == "📊 Activity":
+        show_admin_activity()
+
+    else:
+        show_admin_users()
 
 
 # ---------------- CUSTOM CSS ----------------
@@ -730,6 +1072,81 @@ div[data-testid="stFormSubmitButton"] button {
 div[data-testid="stFormSubmitButton"] button:hover {
     background-color: #173b7b;
     color: white;
+}
+
+/* Header bar on the signed-in pages */
+
+.st-key-app_header {
+    background: #13284e;
+    border-radius: 16px;
+    padding: 14px 22px;
+    margin-bottom: 18px;
+    border-bottom: 4px solid #f5a623;
+}
+
+.st-key-app_header img {
+    border-radius: 10px;
+}
+
+.header-title {
+    color: #ffffff;
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.2;
+}
+
+.header-subtitle {
+    color: #c6d4ed;
+    font-size: 14px;
+}
+
+.header-user {
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 600;
+    text-align: right;
+    line-height: 1.3;
+    margin-bottom: 6px;
+}
+
+.header-user span {
+    color: #f5a623;
+    font-weight: 500;
+}
+
+.st-key-app_header div.stButton > button {
+    background-color: transparent;
+    border: 1px solid #c6d4ed;
+    height: 34px;
+}
+
+.st-key-app_header div.stButton > button:hover {
+    background-color: #f5a623;
+    border-color: #f5a623;
+    color: #13284e;
+}
+
+/* Chat messages as cards */
+
+div[data-testid="stChatMessage"] {
+    background-color: #ffffff;
+    border: 1px solid #e3e8f1;
+    border-radius: 14px;
+    padding: 14px 18px;
+}
+
+div[data-testid="stChatMessageAvatarCustom"] img,
+div[data-testid="stChatMessage"] img[alt="assistant avatar"] {
+    border-radius: 8px;
+}
+
+.policy-passage {
+    background: #f5f7fb;
+    border-left: 3px solid #f5a623;
+    border-radius: 6px;
+    padding: 10px 14px;
+    font-size: 14px;
+    color: #33415c;
 }
 
 /* Interface subtitle */

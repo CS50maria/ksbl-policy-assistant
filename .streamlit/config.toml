@@ -1,3 +1,13 @@
 [theme]
 base = "light"
 primaryColor = "#214d9b"
+backgroundColor = "#f5f6f8"
+secondaryBackgroundColor = "#e8edf6"
+textColor = "#17243b"
+font = "sans-serif"
+baseRadius = "large"
+borderColor = "#dde3ee"
+
+[server]
+# Same limit as the backend (MAX_FILE_SIZE in app/main.py)
+maxUploadSize = 20

@@ -56,6 +56,9 @@ def store_chunks(chunks, document_name, category):
         if chunk.get("page") is not None:
             metadata["page"] = chunk["page"]
 
+        if chunk.get("section"):
+            metadata["section"] = chunk["section"]
+
         metadatas.append(metadata)
 
         ids.append(str(uuid.uuid4()))

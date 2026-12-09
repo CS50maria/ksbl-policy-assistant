@@ -1,6 +1,8 @@
 
 import re
 import os
+import threading
+import time
 import bcrypt
 import jwt
 
@@ -18,6 +20,47 @@ load_dotenv()
 JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY")
 JWT_ALGORITHM = "HS256"
 TOKEN_EXPIRE_MINUTES = 60
+
+# ---------------- FAILED LOGIN LIMIT ----------------
+# After MAX_FAILED_LOGINS wrong passwords for one email within
+# LOCKOUT_SECONDS, that email is locked for LOCKOUT_SECONDS. This stops
+# password guessing. Kept in memory: a backend restart clears it.
+
+MAX_FAILED_LOGINS = 5
+LOCKOUT_SECONDS = 15 * 60
+
+_failed_logins = {}          # email -> [timestamps of recent failures]
+_failed_lock = threading.Lock()
+
+
+def _recent_failures(email, now):
+    attempts = [t for t in _failed_logins.get(email, []) if now - t < LOCKOUT_SECONDS]
+    _failed_logins[email] = attempts
+    return attempts
+
+
+def lockout_seconds_left(email):
+    """Seconds until this email may try again, 0 if not locked."""
+
+    now = time.time()
+
+    with _failed_lock:
+        attempts = _recent_failures(email, now)
+
+        if len(attempts) < MAX_FAILED_LOGINS:
+            return 0
+
+        return int(LOCKOUT_SECONDS - (now - attempts[-MAX_FAILED_LOGINS])) + 1
+
+
+def _record_failure(email):
+    with _failed_lock:
+        _recent_failures(email, time.time()).append(time.time())
+
+
+def _clear_failures(email):
+    with _failed_lock:
+        _failed_logins.pop(email, None)
 
 
 def is_valid_email(email):
@@ -73,10 +116,19 @@ def login_user(email, password):
 
     email = email.strip().lower()
 
+    wait = lockout_seconds_left(email)
+    if wait:
+        minutes = (wait + 59) // 60
+        return False, (
+            f"Too many failed attempts. Try again in {minutes} minute"
+            f"{'s' if minutes != 1 else ''}."
+        )
+
     try:
         user = get_user_by_email(email)
 
         if not user:
+            _record_failure(email)
             return False, "Invalid email or password."
 
         if not user["is_active"]:
@@ -88,7 +140,10 @@ def login_user(email, password):
         )
 
         if not password_matches:
+            _record_failure(email)
             return False, "Invalid email or password."
+
+        _clear_failures(email)
 
         return True, {
             "id": user["id"],

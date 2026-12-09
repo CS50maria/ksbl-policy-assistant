@@ -1,6 +1,14 @@
 
+import re
+
 from app.rag.retriever import retrieve_relevant_chunks
-from app.rag.answer_generator import generate_answer
+from app.rag.answer_generator import (
+    build_messages,
+    collect_sources,
+    generate_answer,
+    stream_llm
+)
+from app.rag.refusal import NOT_FOUND_ANSWER, is_refusal
 
 
 # Define which policy categories each role can access
@@ -12,31 +20,87 @@ ROLE_PERMISSIONS = {
     "admin": ["academic", "faculty", "hr", "it"]
 }
 
+# A follow-up ("what about faculty?", "and if I have a certificate?") is
+# searched together with the previous question, so the search knows what it
+# refers to. Only short questions that sound like a follow-up, and only when
+# the question finds nothing on its own.
+FOLLOW_UP_MAX_WORDS = 12
+FOLLOW_UP_CUES = re.compile(
+    r"^(and|but|also|so|what about|how about|what if|and if|then)\b"
+    r"|\b(it|that|this|these|those|they|them|there|same)\b",
+    re.IGNORECASE
+)
 
-def ask_policy_assistant(question, user_role):
 
-    # Check user role
+def is_follow_up(question, history):
+    return (
+        bool(history)
+        and len(question.split()) <= FOLLOW_UP_MAX_WORDS
+        and bool(FOLLOW_UP_CUES.search(question.strip()))
+    )
+
+
+def _retrieve(question, user_role, history):
+
     if user_role not in ROLE_PERMISSIONS:
         raise PermissionError("Invalid user role.")
 
-    allowed_categories = ROLE_PERMISSIONS[user_role]
+    categories = ROLE_PERMISSIONS[user_role]
+    chunks = retrieve_relevant_chunks(question, categories, top_k=5)
 
-    # Step 1: Retrieve relevant policy chunks
-    retrieved_chunks = retrieve_relevant_chunks(
-        question=question,
-        allowed_categories=allowed_categories,
-        top_k=5
+    if chunks or not is_follow_up(question, history):
+        return chunks
+
+    previous = next(
+        (m.get("content", "") for m in reversed(history) if m.get("role") == "user"),
+        ""
     )
 
-    # Step 2: Generate an answer using Groq
-    result = generate_answer(
-        question=question,
-        retrieved_chunks=retrieved_chunks
-    )
+    return retrieve_relevant_chunks(f"{previous} {question}", categories, top_k=5)
 
-    # Step 3: Return answer and citations
+
+def _finish(answer, chunks):
+    """Final result. A refusal shows no sources: nothing was used."""
+
+    retrieved = collect_sources(chunks)
+    answered = bool(chunks) and not is_refusal(answer)
+
     return {
         "success": True,
-        "answer": result["answer"],
-        "sources": result["sources"]
+        "answer": answer,
+        "answered": answered,
+        "sources": retrieved if answered else [],
+        # Everything the search returned, for logging and the evaluation
+        "retrieved_sources": retrieved
     }
+
+
+def ask_policy_assistant(question, user_role, history=None):
+    """Answer in one go."""
+
+    chunks = _retrieve(question, user_role, history)
+    result = generate_answer(question, chunks, history)
+
+    return _finish(result["answer"], chunks)
+
+
+def stream_policy_assistant(question, user_role, history=None):
+    """
+    Yield ("token", text) pieces while the answer is written, then
+    ("done", result) with the same result as ask_policy_assistant.
+    """
+
+    chunks = _retrieve(question, user_role, history)
+
+    if not chunks:
+        yield "token", NOT_FOUND_ANSWER
+        yield "done", _finish(NOT_FOUND_ANSWER, chunks)
+        return
+
+    parts = []
+
+    for text in stream_llm(build_messages(question, chunks, history)):
+        parts.append(text)
+        yield "token", text
+
+    yield "done", _finish("".join(parts), chunks)

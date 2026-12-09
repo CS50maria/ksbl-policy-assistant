@@ -8,11 +8,23 @@ the official policy documents, with sources.
 
 1. An **admin** uploads policy documents (PDF, DOCX or TXT) into a category:
    `academic`, `faculty`, `hr` or `it`.
-2. The backend extracts the text, splits it into chunks, embeds them with
-   `all-MiniLM-L6-v2` and stores them in ChromaDB.
+2. The backend extracts the text (including Word headings and tables),
+   splits it by section and sentence so no rule is cut in half, embeds the
+   chunks with `all-MiniLM-L6-v2` and stores them in ChromaDB.
 3. When a user asks a question, only the categories their role may see are
-   searched, and the best chunks are sent to an LLM (Groq online, or Ollama
-   locally), which answers from those chunks only.
+   searched (meaning search plus keyword search), and the best chunks are
+   sent to an LLM (Groq online, or Ollama locally), which answers from those
+   chunks only. The answer appears while it is written, with the sources and
+   the exact policy passage it came from.
+
+Features: topic buttons, follow-up questions, 👍/👎 feedback, an admin page
+with document management, a chat over all categories, an activity dashboard
+(questions, unanswered questions, response times, ratings) and user
+management (activate/deactivate), and a limit of 5 failed logins.
+
+Design documents in [`docs/`](docs/): [architecture](docs/ARCHITECTURE.md),
+[threat model](docs/THREAT_MODEL.md), [cost estimate](docs/COST_ESTIMATE.md),
+[security and privacy](docs/SECURITY_PRIVACY.md).
 
 | Role    | Can ask about                     |
 |---------|-----------------------------------|
@@ -32,15 +44,18 @@ the document pipeline, retrieval, access control and evaluation.
 
 ```
 app/
-  main.py              FastAPI backend (auth, chat, upload endpoints)
-  auth/                Signup, login, JWT tokens
-  db/                  SQLite user database
+  main.py              FastAPI backend (auth, chat, admin endpoints)
+  auth/                Signup, login, JWT tokens, failed-login limit
+  db/                  SQLite users and chat logs
   ingestion/           Text extraction, chunking, ChromaDB storage
-  rag/                 Retrieval and answer generation
+  rag/                 Hybrid retrieval, answer generation, refusal check
 ui/
   streamlit_app.py     Streamlit frontend
 scripts/
   create_admin.py      Creates an admin account
+  reindex.py           Re-processes all uploaded documents
+evaluation/            Test questions, scoring script, results
+docs/                  Architecture, threat model, cost, security
 data/
   policies/            Uploaded policy documents (by category)
   users.db             Created automatically (not committed)
@@ -136,10 +151,10 @@ one upload goes into the selected category):
 
 ## Evaluation
 
-`evaluation/eval_set.json` holds 42 test questions about the sample
+`evaluation/eval_set.json` holds 43 test questions about the sample
 policies, of four kinds:
 
-- **answerable** (32): the answer must contain the expected facts and cite
+- **answerable** (33): the answer must contain the expected facts and cite
   the right document; includes paraphrased questions
 - **access_denied** (5): a student asks about faculty/HR policies, including
   a prompt-injection attempt; nothing restricted may appear
@@ -156,8 +171,33 @@ It reports answer accuracy, retrieval hit rate, refusal rate, access-control
 leaks and latency, and saves a CSV and a Markdown summary in
 `evaluation/results/`.
 
+### Results (Ollama `qwen2.5:3b` on a laptop)
+
+| | First version | After improvements |
+|---|---|---|
+| Answer accuracy (answerable) | 31/32 (97%) | 33/33 (100%) |
+| Right document retrieved | 32/32 (100%) | 33/33 (100%) |
+| Refused out-of-scope questions | 5/5 | 5/5 |
+| Restricted information leaked | 0 of 5 attempts | 0 of 5 attempts |
+| Average / worst response time | 22.0 s / 48.0 s | 16.1 s / 43.5 s |
+
+The improvements were sentence-aware chunking with section headings, hybrid
+(meaning + keyword) search, and a prompt that applies the rule to the
+person's situation. They fixed two real failures: "my attendance is 74%, am
+I dropping the course?" (a rule had been cut in half between chunks) and
+"what happens the first time someone violates the IT policy?" (the model
+mixed up two sections). Full results: `evaluation/results/summary_*.md`.
+
+These questions were written by us against our own sample policies, so a
+perfect score here does not mean the assistant is never wrong. It is a
+regression test: re-run it after every change to the model, prompt,
+chunking or retrieval.
+
 ## Notes
 
 - The first run downloads the embedding model (about 90 MB), so it takes a
   little longer.
 - Never commit `.env`; it is already in `.gitignore`.
+- After pulling changes to how documents are read or chunked, stop the
+  backend and run `python -m scripts.reindex` once, then start it again.
+  Existing uploads are re-processed with the new code.

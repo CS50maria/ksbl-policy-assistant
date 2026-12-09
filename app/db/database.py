@@ -55,6 +55,24 @@ def initialize_database():
             )
         """)
 
+        # One row per question, for monitoring and feedback
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS chat_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                user_id INTEGER,
+                role TEXT NOT NULL,
+                question TEXT NOT NULL,
+                answered INTEGER NOT NULL,
+                latency_ms INTEGER NOT NULL,
+                sources TEXT,
+                model TEXT,
+                error TEXT,
+                feedback INTEGER,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+            )
+        """)
+
         connection.commit()
 
     finally:
@@ -114,6 +132,160 @@ def create_user(full_name, email, password_hash, role):
         connection.commit()
 
         return cursor.lastrowid
+
+    finally:
+        connection.close()
+
+
+# ---------------- USER MANAGEMENT ----------------
+
+def list_users():
+
+    connection = get_connection()
+
+    try:
+        rows = connection.execute("""
+            SELECT id, full_name, email, role, is_active, created_at
+            FROM users ORDER BY role, full_name
+        """).fetchall()
+
+        return [dict(row) for row in rows]
+
+    finally:
+        connection.close()
+
+
+def set_user_active(user_id, is_active):
+    """Returns the number of users changed (0 if the id does not exist)."""
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            "UPDATE users SET is_active = ? WHERE id = ?",
+            (1 if is_active else 0, user_id)
+        )
+        connection.commit()
+
+        return cursor.rowcount
+
+    finally:
+        connection.close()
+
+
+def get_user_by_id(user_id):
+
+    connection = get_connection()
+
+    try:
+        return connection.execute(
+            "SELECT * FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+
+    finally:
+        connection.close()
+
+
+# ---------------- CHAT LOGS (MONITORING) ----------------
+
+def log_chat(user_id, role, question, answered, latency_ms,
+             sources="", model="", error=None):
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute("""
+            INSERT INTO chat_logs
+                (user_id, role, question, answered, latency_ms,
+                 sources, model, error)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (user_id, role, question[:1000], 1 if answered else 0,
+              int(latency_ms), sources, model, error))
+        connection.commit()
+
+        return cursor.lastrowid
+
+    finally:
+        connection.close()
+
+
+def set_chat_feedback(log_id, user_id, rating):
+    """rating: 1 = helpful, -1 = not helpful. Users rate only their own answers."""
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            "UPDATE chat_logs SET feedback = ? WHERE id = ? AND user_id = ?",
+            (rating, log_id, user_id)
+        )
+        connection.commit()
+
+        return cursor.rowcount
+
+    finally:
+        connection.close()
+
+
+def chat_activity(days=30, limit=50):
+    """Numbers and recent questions for the admin Activity tab."""
+
+    connection = get_connection()
+    since = f"-{int(days)} days"
+
+    try:
+        totals = dict(connection.execute("""
+            SELECT
+                COUNT(*) AS questions,
+                COALESCE(SUM(answered), 0) AS answered,
+                COALESCE(SUM(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END), 0) AS errors,
+                COALESCE(SUM(CASE WHEN feedback = 1 THEN 1 ELSE 0 END), 0) AS helpful,
+                COALESCE(SUM(CASE WHEN feedback = -1 THEN 1 ELSE 0 END), 0) AS not_helpful,
+                CAST(COALESCE(AVG(latency_ms), 0) AS INTEGER) AS avg_latency_ms,
+                COALESCE(MAX(latency_ms), 0) AS max_latency_ms
+            FROM chat_logs WHERE created_at >= datetime('now', ?)
+        """, (since,)).fetchone())
+
+        by_role = [dict(r) for r in connection.execute("""
+            SELECT role, COUNT(*) AS questions FROM chat_logs
+            WHERE created_at >= datetime('now', ?) GROUP BY role
+        """, (since,)).fetchall()]
+
+        per_day = [dict(r) for r in connection.execute("""
+            SELECT date(created_at) AS day, COUNT(*) AS questions,
+                   SUM(answered) AS answered
+            FROM chat_logs WHERE created_at >= datetime('now', ?)
+            GROUP BY day ORDER BY day
+        """, (since,)).fetchall()]
+
+        unanswered = [dict(r) for r in connection.execute("""
+            SELECT created_at, role, question FROM chat_logs
+            WHERE answered = 0 AND error IS NULL
+              AND created_at >= datetime('now', ?)
+            ORDER BY id DESC LIMIT ?
+        """, (since, limit)).fetchall()]
+
+        disliked = [dict(r) for r in connection.execute("""
+            SELECT created_at, role, question FROM chat_logs
+            WHERE feedback = -1 AND created_at >= datetime('now', ?)
+            ORDER BY id DESC LIMIT ?
+        """, (since, limit)).fetchall()]
+
+        recent = [dict(r) for r in connection.execute("""
+            SELECT created_at, role, question, answered, latency_ms,
+                   feedback, error
+            FROM chat_logs ORDER BY id DESC LIMIT ?
+        """, (limit,)).fetchall()]
+
+        return {
+            "days": days,
+            "totals": totals,
+            "by_role": by_role,
+            "per_day": per_day,
+            "unanswered": unanswered,
+            "not_helpful": disliked,
+            "recent": recent
+        }
 
     finally:
         connection.close()

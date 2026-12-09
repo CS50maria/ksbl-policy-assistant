@@ -9,6 +9,7 @@
   "questions": [
     {"id": "A01", "role": "student", "type": "answerable", "question": "What is the minimum attendance required in each course?", "expected_document": "KSBL_Academic_Policy_SAMPLE.pdf", "expected_keywords": ["80"]},
     {"id": "A02", "role": "student", "type": "answerable", "question": "What happens if my attendance is below 80%?", "expected_document": "KSBL_Academic_Policy_SAMPLE.pdf", "expected_keywords": [["F grade", "grade of F", "an F", "'F'", "\"F\""]]},
+    {"id": "A16", "role": "student", "type": "answerable", "question": "my attendance is on 74% am i dropping the course", "expected_document": "KSBL_Academic_Policy_SAMPLE.pdf", "expected_keywords": ["80", ["final exam", "final examination"], ["F grade", "grade of F", "an F", "'F'", "\"F\""]]},
     {"id": "A03", "role": "student", "type": "answerable", "question": "If I come 15 minutes late to class, does it count as an absence?", "expected_document": "KSBL_Academic_Policy_SAMPLE.pdf", "expected_keywords": [["absence", "absent"]]},
     {"id": "A04", "role": "student", "type": "answerable", "question": "How many days do I have to submit a medical certificate for an absence?", "expected_document": "KSBL_Academic_Policy_SAMPLE.pdf", "expected_keywords": [["7 days", "seven days"]]},
     {"id": "A05", "role": "student", "type": "answerable", "question": "How much is the final exam worth in my course grade?", "expected_document": "KSBL_Academic_Policy_SAMPLE.pdf", "expected_keywords": ["40"]},

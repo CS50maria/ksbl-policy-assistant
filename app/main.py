@@ -1,6 +1,9 @@
 
+import json
+import logging
+import time
 from pathlib import Path
-from typing import Literal
+from typing import List, Literal
 
 from fastapi import (
     FastAPI,
@@ -10,12 +13,19 @@ from fastapi import (
     File,
     Form
 )
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.db.database import (
     initialize_database,
-    get_user_by_email
+    get_user_by_email,
+    get_user_by_id,
+    list_users,
+    set_user_active,
+    log_chat,
+    set_chat_feedback,
+    chat_activity
 )
 
 from app.auth.authentication import (
@@ -25,7 +35,12 @@ from app.auth.authentication import (
     verify_access_token
 )
 
-from app.rag.rag_pipeline import ask_policy_assistant
+from app.rag.rag_pipeline import (
+    ROLE_PERMISSIONS,
+    ask_policy_assistant,
+    stream_policy_assistant
+)
+from app.rag.answer_generator import model_name
 from app.ingestion.ingest import ingest_document
 from app.ingestion.vector_store import delete_document_chunks
 
@@ -41,6 +56,10 @@ ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
 POLICY_CATEGORIES = ("academic", "faculty", "hr", "it")
 
 MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB
+
+# Server log: one line per question (who asked is the user id, not email)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger("ksbl")
 
 
 # ---------------- FASTAPI INITIALIZATION ----------------
@@ -68,8 +87,24 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=4000)
+
+
 class ChatRequest(BaseModel):
-    question: str
+    question: str = Field(max_length=1000)
+    # The last few messages, so follow-up questions make sense
+    history: List[ChatMessage] = Field(default_factory=list, max_length=10)
+
+
+class FeedbackRequest(BaseModel):
+    log_id: int
+    rating: Literal[1, -1]
+
+
+class UserStatusRequest(BaseModel):
+    is_active: bool
 
 
 # ---------------- DATABASE INITIALIZATION ----------------
@@ -129,7 +164,7 @@ def login(request: LoginRequest):
 
     if not success:
         raise HTTPException(
-            status_code=401,
+            status_code=429 if result.startswith("Too many") else 401,
             detail=result
         )
 
@@ -309,6 +344,9 @@ async def upload_policy_document(
             category=category
         )
 
+        logger.info("admin=%s uploaded %s/%s (%s chunks)",
+                    admin["id"], category, filename, result["total_chunks"])
+
         return {
             "success": True,
             "message": "Policy document uploaded and processed successfully.",
@@ -390,19 +428,89 @@ def delete_policy_document(
 
     file_path.unlink()
 
+    logger.info("admin=%s deleted %s/%s", admin["id"], category, document_name)
+
     return {
         "success": True,
         "message": f"{document_name} was deleted from {category}."
     }
 
 
-# ---------------- AI CHAT ENDPOINT ----------------
+# ---------------- OPEN A CITED DOCUMENT ----------------
 
-@app.post("/chat")
-def chat(
-    request: ChatRequest,
+@app.get("/documents/{category}/{document_name}")
+def get_policy_document(
+    category: Literal["academic", "faculty", "hr", "it"],
+    document_name: str,
     current_user: dict = Depends(get_authenticated_user)
 ):
+    """Let a user open a cited policy file, if their role may read it."""
+
+    if category not in ROLE_PERMISSIONS.get(current_user["role"], []):
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to access this document."
+        )
+
+    if Path(document_name).name != document_name:
+        raise HTTPException(status_code=400, detail="Invalid document name.")
+
+    file_path = POLICY_DIR / category / document_name
+
+    if not file_path.is_file() or file_path.suffix.lower() not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    return FileResponse(file_path, filename=document_name)
+
+
+# ---------------- ADMIN ACTIVITY (MONITORING) ----------------
+
+@app.get("/admin/activity")
+def admin_activity(
+    days: int = 30,
+    admin: dict = Depends(require_role("admin"))
+):
+    return chat_activity(days=max(1, min(days, 365)))
+
+
+# ---------------- ADMIN USER MANAGEMENT ----------------
+
+@app.get("/admin/users")
+def admin_list_users(
+    admin: dict = Depends(require_role("admin"))
+):
+    return {"users": list_users()}
+
+
+@app.patch("/admin/users/{user_id}")
+def admin_set_user_status(
+    user_id: int,
+    request: UserStatusRequest,
+    admin: dict = Depends(require_role("admin"))
+):
+
+    if user_id == admin["id"]:
+        raise HTTPException(
+            status_code=400,
+            detail="You cannot deactivate your own account."
+        )
+
+    user = get_user_by_id(user_id)
+
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    set_user_active(user_id, request.is_active)
+    state = "activated" if request.is_active else "deactivated"
+
+    logger.info("admin=%s %s user=%s", admin["id"], state, user_id)
+
+    return {"success": True, "message": f"{user['full_name']} was {state}."}
+
+
+# ---------------- AI CHAT ENDPOINTS ----------------
+
+def _check_question(request):
 
     if not request.question.strip():
         raise HTTPException(
@@ -410,19 +518,59 @@ def chat(
             detail="Please enter a question."
         )
 
+    return [m.model_dump() for m in request.history]
+
+
+def _sources_text(sources):
+    return "; ".join(
+        f"{s['document_name']} p{s.get('page')}" for s in sources
+    )
+
+
+def _log(user, question, result, started, error=None):
+    """Save one question to the monitoring log; never breaks the chat."""
+
+    latency_ms = (time.perf_counter() - started) * 1000
+    answered = bool(result and result["answered"])
+
+    logger.info(
+        "chat user=%s role=%s answered=%s latency=%.0fms%s",
+        user["id"], user["role"], answered, latency_ms,
+        f" error={error}" if error else ""
+    )
+
+    try:
+        return log_chat(
+            user_id=user["id"],
+            role=user["role"],
+            question=question,
+            answered=answered,
+            latency_ms=latency_ms,
+            sources=_sources_text(result["retrieved_sources"]) if result else "",
+            model=model_name(),
+            error=error
+        )
+    except Exception:
+        logger.exception("Could not write chat log")
+        return None
+
+
+@app.post("/chat")
+def chat(
+    request: ChatRequest,
+    current_user: dict = Depends(get_authenticated_user)
+):
+
+    history = _check_question(request)
+    started = time.perf_counter()
+
     try:
 
         result = ask_policy_assistant(
             question=request.question,
-            user_role=current_user["role"]
+            user_role=current_user["role"],
+            history=history
         )
-
-        return {
-            "success": True,
-            "question": request.question,
-            "answer": result["answer"],
-            "sources": result["sources"]
-        }
 
     except PermissionError as error:
 
@@ -438,9 +586,92 @@ def chat(
             detail=str(error)
         )
 
-    except Exception:
+    except Exception as error:
+
+        logger.exception("Chat failed")
+        _log(current_user, request.question, None, started, type(error).__name__)
 
         raise HTTPException(
             status_code=500,
             detail="Unable to process your question. Please try again."
         )
+
+    log_id = _log(current_user, request.question, result, started)
+
+    return {
+        "success": True,
+        "question": request.question,
+        "answer": result["answer"],
+        "answered": result["answered"],
+        "sources": result["sources"],
+        "log_id": log_id
+    }
+
+
+@app.post("/chat/stream")
+def chat_stream(
+    request: ChatRequest,
+    current_user: dict = Depends(get_authenticated_user)
+):
+    """
+    Same as /chat, but the answer arrives while it is being written.
+    The response is one JSON object per line:
+      {"type": "token", "text": "..."}            (many)
+      {"type": "done", "answer", "answered", "sources", "log_id"}
+      {"type": "error", "detail": "..."}           (instead of done)
+    """
+
+    history = _check_question(request)
+
+    if current_user["role"] not in ("student", "faculty", "admin"):
+        raise HTTPException(status_code=403, detail="Invalid user role.")
+
+    def events():
+
+        started = time.perf_counter()
+
+        try:
+
+            for kind, value in stream_policy_assistant(
+                question=request.question,
+                user_role=current_user["role"],
+                history=history
+            ):
+
+                if kind == "token":
+                    yield json.dumps({"type": "token", "text": value}) + "\n"
+                    continue
+
+                log_id = _log(current_user, request.question, value, started)
+
+                yield json.dumps({
+                    "type": "done",
+                    "answer": value["answer"],
+                    "answered": value["answered"],
+                    "sources": value["sources"],
+                    "log_id": log_id
+                }) + "\n"
+
+        except Exception as error:
+
+            logger.exception("Streaming chat failed")
+            _log(current_user, request.question, None, started, type(error).__name__)
+
+            yield json.dumps({
+                "type": "error",
+                "detail": "Unable to process your question. Please try again."
+            }) + "\n"
+
+    return StreamingResponse(events(), media_type="application/x-ndjson")
+
+
+@app.post("/chat/feedback")
+def chat_feedback(
+    request: FeedbackRequest,
+    current_user: dict = Depends(get_authenticated_user)
+):
+
+    if not set_chat_feedback(request.log_id, current_user["id"], request.rating):
+        raise HTTPException(status_code=404, detail="Answer not found.")
+
+    return {"success": True}
