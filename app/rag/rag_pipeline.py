@@ -4,9 +4,11 @@ from app.rag.answer_generator import generate_answer
 
 
 # Define which policy categories each role can access
+# - IT usage rules (accounts, Wi-Fi, labs) apply to everyone on campus
+# - HR policies apply to employees, so faculty see them but students don't
 ROLE_PERMISSIONS = {
-    "student": ["academic"],
-    "faculty": ["academic", "faculty"],
+    "student": ["academic", "it"],
+    "faculty": ["academic", "faculty", "hr", "it"],
     "admin": ["academic", "faculty", "hr", "it"]
 }
 

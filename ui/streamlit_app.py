@@ -122,6 +122,12 @@ STUDENT_TOPICS = {
         "What scholarships does KSBL offer?",
         "How do I apply for a scholarship?",
         "What GPA do I need to keep my scholarship?"
+    ],
+    "💻 IT & Wi-Fi": [
+        "How many devices can I connect to the campus Wi-Fi?",
+        "What are the password rules?",
+        "How many free pages can I print?",
+        "My account is locked. What do I do?"
     ]
 }
 
@@ -148,6 +154,17 @@ FACULTY_TOPICS = {
     ],
     "🎤 Development": [
         "How much can I claim for conferences or training?"
+    ],
+    "👥 HR": [
+        "How long is the probation period for new employees?",
+        "What does the medical insurance cover?",
+        "When are performance appraisals held?",
+        "What is the notice period for resignation?"
+    ],
+    "💻 IT & Wi-Fi": [
+        "How many devices can I connect to the campus Wi-Fi?",
+        "What are the password rules?",
+        "What happens if someone breaks the IT policy?"
     ],
     "🎓 Student Policies": [
         "What is the student attendance policy?",

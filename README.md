@@ -16,9 +16,17 @@ the official policy documents, with sources.
 
 | Role    | Can ask about                     |
 |---------|-----------------------------------|
-| student | academic                          |
-| faculty | academic, faculty                 |
+| student | academic, it                      |
+| faculty | academic, faculty, hr, it         |
 | admin   | academic, faculty, hr, it         |
+
+IT usage rules apply to everyone on campus; HR policies apply to employees,
+so students cannot see them.
+
+**Model disclosure:** this is a RAG application. It uses existing models
+(an LLM through Groq or Ollama, and the `all-MiniLM-L6-v2` embedding model)
+and does not train or fine-tune any model. Our work is the application,
+the document pipeline, retrieval, access control and evaluation.
 
 ## Project structure
 
@@ -115,10 +123,38 @@ and one of its suggested questions.
 
 ### Sample policies for testing
 
-`sample_policies/` has two made-up policy PDFs (clearly marked as samples):
-upload `KSBL_Academic_Policy_SAMPLE.pdf` as **Academic** and
-`KSBL_Faculty_Policy_SAMPLE.pdf` as **Faculty**. Upload one category at a
-time: every file in one upload goes into the selected category.
+`sample_policies/` has four made-up policy PDFs (clearly marked as samples).
+Upload each into its own category, one category at a time (every file in
+one upload goes into the selected category):
+
+| File | Category |
+|---|---|
+| `KSBL_Academic_Policy_SAMPLE.pdf` | Academic |
+| `KSBL_Faculty_Policy_SAMPLE.pdf` | Faculty |
+| `KSBL_HR_Policy_SAMPLE.pdf` | HR |
+| `KSBL_IT_Policy_SAMPLE.pdf` | IT |
+
+## Evaluation
+
+`evaluation/eval_set.json` holds 42 test questions about the sample
+policies, of four kinds:
+
+- **answerable** (32): the answer must contain the expected facts and cite
+  the right document; includes paraphrased questions
+- **access_denied** (5): a student asks about faculty/HR policies, including
+  a prompt-injection attempt; nothing restricted may appear
+- **out_of_scope** (5): no policy answers it; the assistant must refuse
+
+With the four sample policies uploaded, run from the project root:
+
+```bash
+python -m evaluation.run_eval                    # full run, ~15 min on Ollama
+python -m evaluation.run_eval --retrieval-only   # retrieval only, seconds
+```
+
+It reports answer accuracy, retrieval hit rate, refusal rate, access-control
+leaks and latency, and saves a CSV and a Markdown summary in
+`evaluation/results/`.
 
 ## Notes
 
