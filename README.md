@@ -17,7 +17,8 @@ the official policy documents, with sources.
    chunks only. The answer appears while it is written, with the sources and
    the exact policy passage it came from.
 
-Features: topic buttons, follow-up questions, 👍/👎 feedback, an admin page
+Features: topic buttons, follow-up questions, saved chat history in a
+sidebar (open, continue or delete past chats), 👍/👎 feedback, an admin page
 with document management, a chat over all categories, an activity dashboard
 (questions, unanswered questions, response times, ratings) and user
 management (activate/deactivate), and a limit of 5 failed logins.

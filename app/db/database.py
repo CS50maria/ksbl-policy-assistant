@@ -1,4 +1,5 @@
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -70,6 +71,35 @@ def initialize_database():
                 error TEXT,
                 feedback INTEGER,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+            )
+        """)
+
+        # Saved conversations (chat history), one per chat in the sidebar
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS conversations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """)
+
+        # One row per question and its answer. The row is added when the
+        # question arrives, so the order stays right even if a later
+        # question is answered first; the answer is filled in afterwards.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS conversation_turns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id INTEGER NOT NULL,
+                question TEXT NOT NULL,
+                answer TEXT,
+                sources TEXT,
+                log_id INTEGER,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id)
+                    ON DELETE CASCADE
             )
         """)
 
@@ -286,6 +316,151 @@ def chat_activity(days=30, limit=50):
             "not_helpful": disliked,
             "recent": recent
         }
+
+    finally:
+        connection.close()
+
+
+# ---------------- CONVERSATIONS (CHAT HISTORY) ----------------
+# Every function takes the user id, so a user can only ever reach their
+# own conversations.
+
+def create_conversation(user_id, title):
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            "INSERT INTO conversations (user_id, title) VALUES (?, ?)",
+            (user_id, title.strip()[:80] or "New chat")
+        )
+        connection.commit()
+
+        return cursor.lastrowid
+
+    finally:
+        connection.close()
+
+
+def list_conversations(user_id, limit=50):
+
+    connection = get_connection()
+
+    try:
+        rows = connection.execute("""
+            SELECT id, title, created_at, updated_at FROM conversations
+            WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?
+        """, (user_id, limit)).fetchall()
+
+        return [dict(row) for row in rows]
+
+    finally:
+        connection.close()
+
+
+def conversation_belongs_to(conversation_id, user_id):
+
+    connection = get_connection()
+
+    try:
+        return connection.execute(
+            "SELECT 1 FROM conversations WHERE id = ? AND user_id = ?",
+            (conversation_id, user_id)
+        ).fetchone() is not None
+
+    finally:
+        connection.close()
+
+
+def get_conversation_turns(conversation_id, user_id):
+    """Answered questions in order, or None if not this user's chat."""
+
+    if not conversation_belongs_to(conversation_id, user_id):
+        return None
+
+    connection = get_connection()
+
+    try:
+        rows = connection.execute("""
+            SELECT question, answer, sources, log_id FROM conversation_turns
+            WHERE conversation_id = ? AND answer IS NOT NULL ORDER BY id
+        """, (conversation_id,)).fetchall()
+
+        return [
+            {
+                "question": row["question"],
+                "answer": row["answer"],
+                "sources": json.loads(row["sources"] or "[]"),
+                "log_id": row["log_id"]
+            }
+            for row in rows
+        ]
+
+    finally:
+        connection.close()
+
+
+def start_turn(conversation_id, question):
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            "INSERT INTO conversation_turns (conversation_id, question) VALUES (?, ?)",
+            (conversation_id, question)
+        )
+        connection.execute(
+            "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (conversation_id,)
+        )
+        connection.commit()
+
+        return cursor.lastrowid
+
+    finally:
+        connection.close()
+
+
+def finish_turn(turn_id, answer, sources, log_id):
+
+    connection = get_connection()
+
+    try:
+        connection.execute(
+            "UPDATE conversation_turns SET answer = ?, sources = ?, log_id = ? WHERE id = ?",
+            (answer, json.dumps(sources), log_id, turn_id)
+        )
+        connection.commit()
+
+    finally:
+        connection.close()
+
+
+def discard_turn(turn_id):
+    """The question failed: don't keep it in the history."""
+
+    connection = get_connection()
+
+    try:
+        connection.execute("DELETE FROM conversation_turns WHERE id = ?", (turn_id,))
+        connection.commit()
+
+    finally:
+        connection.close()
+
+
+def delete_conversation(conversation_id, user_id):
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            "DELETE FROM conversations WHERE id = ? AND user_id = ?",
+            (conversation_id, user_id)
+        )
+        connection.commit()
+
+        return cursor.rowcount
 
     finally:
         connection.close()

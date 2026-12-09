@@ -54,11 +54,14 @@ leak nothing.
 |---|---|---|---|
 | Name, email, role, password hash | `data/users.db` | admins (name, email, role, status) | until deleted |
 | Questions, answered or not, response time, sources, rating | `data/users.db` → `chat_logs` | admins (Activity tab, without names) | indefinitely today; **recommend 90 days** |
+| Saved chats (questions, answers, sources) | `data/users.db` → `conversations`, `conversation_turns` | only the user who had the chat; every request checks the owner | until the user deletes the chat or the account is deleted |
 | Server log lines | backend terminal | server operator | while the terminal is open |
-| Chat history in the browser | Streamlit session | the user | until logout or tab close |
 
 - The Activity tab and server log identify users by role and numeric id, not
   by name or email.
+- Users can delete any saved chat from the sidebar; deleting it removes its
+  questions and answers from the database (the anonymous monitoring row in
+  `chat_logs` stays).
 - **With Groq**, the question, the last few messages and the retrieved policy
   excerpts are sent to Groq's API for each answer. Names, emails and
   passwords are never sent. **With Ollama**, nothing leaves the machine.

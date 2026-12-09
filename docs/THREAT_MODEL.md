@@ -45,6 +45,7 @@ Status: **Done** = implemented and tested; **Partial** = limited; **Planned**
 | T16 | **Traffic interception** | Password sniffed on campus Wi-Fi | Local demo uses HTTP. Fix: serve behind HTTPS (reverse proxy) before real use | Planned |
 | T17 | **Secrets leaked** | `.env` with the JWT secret or Groq key pushed to GitHub | `.env`, `venv/` and `data/` are git-ignored; `.env.example` has placeholders only | Done |
 | T18 | **Outdated policy answers** | An old version stays uploaded next to the new one | Admin document list with delete; unanswered and 👎 questions show gaps. Fix: version/effective-date field | Partial |
+| T19 | **Reading someone else's chats** | Student calls `/conversations/5` with another user's id | Every conversation query is filtered by the logged-in user's id; other users get 404. Tested | Done |
 
 ## Residual risks
 

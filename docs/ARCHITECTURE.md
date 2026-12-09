@@ -56,7 +56,7 @@ flowchart LR
 |---|---|---|
 | Website | Streamlit 1.68 | Login, chat with topic buttons, streamed answers, sources with the quoted passage, thumbs feedback; admin documents, chat, activity dashboard and user management |
 | API | FastAPI + Uvicorn | Authentication, role checks, upload/delete documents, chat (normal and streaming), feedback, monitoring and user endpoints |
-| Users and logs | SQLite (`data/users.db`) | User accounts (bcrypt hashes), active flag, one log row per question |
+| Users, logs and chats | SQLite (`data/users.db`) | User accounts (bcrypt hashes), active flag, one log row per question, saved conversations |
 | Vector store | ChromaDB, persistent (`data/chroma_db`) | Policy chunks with embeddings and metadata (document, category, page, section) |
 | Embeddings | `all-MiniLM-L6-v2` (sentence-transformers, runs locally) | Turns chunks and questions into 384-number vectors |
 | LLM | Groq `openai/gpt-oss-20b` or Ollama `qwen2.5:3b` (`MODEL_PROVIDER` in `.env`) | Writes the answer from the retrieved chunks |
@@ -148,6 +148,17 @@ the rule to the person's situation and state consequences, to quote numbers
 exactly, to reply with a fixed sentence when no rule is related, and to treat
 policy text and conversation as reference material, not instructions.
 Temperature is 0.1. If the answer is a refusal, the app shows no sources.
+
+## Chat history
+
+Each user's conversations are saved in `conversations` and
+`conversation_turns` and listed in the website's sidebar (newest first,
+titled after the first question). Opening one loads its questions,
+answers and sources; the user can continue it or delete it. A turn is
+saved when the question arrives and completed when the answer is done, so
+the order stays right even if two questions overlap; failed questions are
+removed. Follow-up context sent to the model uses only completed
+question-and-answer pairs.
 
 ## Monitoring
 

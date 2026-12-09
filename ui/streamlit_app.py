@@ -34,7 +34,10 @@ st.set_page_config(
     page_title="KSBL Policy Assistant",
     page_icon="🎓",
     layout="wide",
-    initial_sidebar_state="collapsed"
+    # The sidebar holds the chat history once someone is logged in
+    initial_sidebar_state=(
+        "expanded" if st.session_state.get("access_token") else "collapsed"
+    )
 )
 
 
@@ -49,7 +52,8 @@ defaults = {
     "pending_question": None,
     "uploader_key": 0,
     "admin_messages": [],
-    "document_cache": {}
+    "document_cache": {},
+    "conversation_id": None
 }
 
 for key, value in defaults.items():
@@ -89,6 +93,7 @@ def logout():
     st.session_state.pending_question = None
     st.session_state.admin_messages = []
     st.session_state.document_cache = {}
+    st.session_state.conversation_id = None
 
     # Widgets own these keys; they may be removed but not reassigned
     for key in ("selected_topic", "admin_section", "activity_days"):
@@ -201,20 +206,31 @@ def auth_header():
 
 
 def recent_history(history, before):
-    """The last few successful messages before the given message."""
+    """The last few completed question-and-answer pairs before the given
+    message. A question still waiting for its answer, or one that failed,
+    is left out: an unanswered question confuses the model."""
 
     earlier = []
+    items = []
 
     for item in history:
         if item is before:
             break
-        if not item.get("error"):
-            earlier.append({"role": item["role"], "content": item["content"]})
+        items.append(item)
+
+    for index, item in enumerate(items[:-1]):
+
+        reply = items[index + 1]
+
+        if (item["role"] == "user" and reply["role"] == "assistant"
+                and not reply.get("error")):
+            earlier.append({"role": "user", "content": item["content"]})
+            earlier.append({"role": "assistant", "content": reply["content"]})
 
     return earlier[-HISTORY_TO_SEND:]
 
 
-def stream_chat_message(question, history, outcome):
+def stream_chat_message(question, history, conversation_id, outcome):
     """
     Ask the backend and yield the answer text piece by piece.
     When it finishes, outcome holds {"result": {...}} or {"error": "..."}.
@@ -225,7 +241,11 @@ def stream_chat_message(question, history, outcome):
         with requests.post(
             f"{API_BASE_URL}/chat/stream",
             headers=auth_header(),
-            json={"question": question, "history": history},
+            json={
+                "question": question,
+                "history": history,
+                "conversation_id": conversation_id
+            },
             stream=True,
             timeout=(10, 240)
         ) as response:
@@ -421,6 +441,14 @@ def process_question(question):
     with st.chat_message("user", avatar=avatar_for("user")):
         st.markdown(question)
 
+    # The first question of a new chat starts a saved conversation, titled
+    # after the question. This happens before the answer is requested, so
+    # a second question sent meanwhile goes into the same conversation.
+    if st.session_state.conversation_id is None:
+        st.session_state.conversation_id = create_conversation(question)
+
+    conversation_id = st.session_state.conversation_id
+
     outcome = {}
     earlier = recent_history(history, user_message)
     visible = True
@@ -435,7 +463,7 @@ def process_question(question):
         # another question meanwhile, Streamlit stops this run at the next
         # screen update. Then keep reading the answer without showing it,
         # so it can still be saved; the newer run will display it.
-        for piece in stream_chat_message(question, earlier, outcome):
+        for piece in stream_chat_message(question, earlier, conversation_id, outcome):
 
             text += piece
 
@@ -506,6 +534,143 @@ def show_header(subtitle):
                 logout()
 
 
+# ---------------- CHAT HISTORY ----------------
+# Conversations are saved by the backend, per user. The sidebar lists them;
+# clicking one loads it, so the user can read it again and keep asking.
+
+def create_conversation(question):
+    """Start a saved conversation. Returns its id, or None if saving fails
+    (the chat still works, it just isn't saved)."""
+
+    try:
+        response = requests.post(
+            f"{API_BASE_URL}/conversations",
+            headers=auth_header(),
+            json={"title": question[:80]},
+            timeout=10
+        )
+        return response.json()["id"] if response.status_code == 200 else None
+    except (requests.exceptions.RequestException, ValueError, KeyError):
+        return None
+
+
+def load_conversations():
+
+    try:
+        response = requests.get(
+            f"{API_BASE_URL}/conversations",
+            headers=auth_header(),
+            timeout=10
+        )
+        return response.json()["conversations"] if response.status_code == 200 else []
+    except (requests.exceptions.RequestException, ValueError, KeyError):
+        return []
+
+
+def start_new_chat():
+    st.session_state.messages = []
+    st.session_state.conversation_id = None
+    st.session_state.pending_question = None
+
+
+def open_conversation(conversation_id):
+
+    try:
+        response = requests.get(
+            f"{API_BASE_URL}/conversations/{conversation_id}",
+            headers=auth_header(),
+            timeout=10
+        )
+        turns = response.json()["turns"] if response.status_code == 200 else None
+    except (requests.exceptions.RequestException, ValueError, KeyError):
+        turns = None
+
+    if turns is None:
+        st.toast("Could not open that chat.", icon=":material/error:")
+        return
+
+    messages = []
+
+    for turn in turns:
+        messages.append({"role": "user", "content": turn["question"]})
+        messages.append({
+            "role": "assistant",
+            "content": turn["answer"],
+            "sources": turn["sources"],
+            "log_id": turn["log_id"]
+        })
+
+    st.session_state.messages = messages
+    st.session_state.conversation_id = conversation_id
+    st.session_state.pending_question = None
+
+
+def remove_conversation(conversation_id):
+
+    try:
+        requests.delete(
+            f"{API_BASE_URL}/conversations/{conversation_id}",
+            headers=auth_header(),
+            timeout=10
+        )
+    except requests.exceptions.RequestException:
+        st.toast("Could not delete that chat.", icon=":material/error:")
+        return
+
+    if st.session_state.conversation_id == conversation_id:
+        start_new_chat()
+
+
+def show_history_sidebar():
+
+    with st.sidebar:
+
+        st.markdown("### Your chats")
+
+        st.button(
+            "New chat",
+            key="new_chat",
+            icon=":material/add:",
+            on_click=start_new_chat
+        )
+
+        conversations = load_conversations()
+
+        if not conversations:
+            st.caption("Your conversations will appear here.")
+            return
+
+        for conversation in conversations:
+
+            current = conversation["id"] == st.session_state.conversation_id
+            title = conversation["title"]
+            if len(title) > 42:
+                title = title[:40].rstrip() + "…"
+
+            open_column, delete_column = st.columns(
+                [6, 1], gap="small", vertical_alignment="center"
+            )
+
+            open_column.button(
+                title,
+                key=f"conversation_{conversation['id']}",
+                type="primary" if current else "secondary",
+                help=conversation["title"],
+                on_click=open_conversation,
+                args=(conversation["id"],)
+            )
+
+            delete_column.button(
+                "",
+                key=f"delete_conversation_{conversation['id']}",
+                icon=":material/delete:",
+                type="tertiary",
+                help="Delete this chat",
+                on_click=remove_conversation,
+                args=(conversation["id"],)
+            )
+
+
 # ---------------- CHAT AREA (SHARED) ----------------
 
 def ask_suggestion(question):
@@ -553,10 +718,7 @@ def show_chat(topics, placeholder):
 
     st.divider()
 
-    if st.session_state.messages:
-        if st.button("Clear conversation", key="clear_chat", type="tertiary"):
-            st.session_state.messages = []
-            st.rerun()
+    show_history_sidebar()
 
     # Display previous conversation
     display_messages()
@@ -1160,6 +1322,58 @@ div[data-testid="stChatMessage"] img[alt="assistant avatar"] {
     padding: 10px 14px;
     font-size: 14px;
     color: #33415c;
+}
+
+/* Chat history sidebar */
+
+section[data-testid="stSidebar"] {
+    background-color: #ffffff;
+    border-right: 1px solid #e3e8f1;
+}
+
+section[data-testid="stSidebar"] div.stButton button {
+    height: auto;
+    min-height: 36px;
+    padding: 6px 10px;
+    font-weight: 500;
+    font-size: 14px;
+}
+
+section[data-testid="stSidebar"] div.stButton button[data-testid="stBaseButton-secondary"] {
+    background-color: transparent;
+    color: #17243b;
+    justify-content: flex-start;
+    text-align: left;
+}
+
+section[data-testid="stSidebar"] div.stButton button[data-testid="stBaseButton-secondary"]:hover {
+    background-color: #e8edf6;
+    color: #17243b;
+}
+
+section[data-testid="stSidebar"] div.stButton button[data-testid="stBaseButton-primary"] {
+    background-color: #e8edf6;
+    color: #13284e;
+    border-left: 3px solid #f5a623;
+    justify-content: flex-start;
+    text-align: left;
+}
+
+section[data-testid="stSidebar"] div.stButton button[data-testid="stBaseButton-tertiary"] {
+    background-color: transparent;
+    color: #87909e;
+    width: auto;
+}
+
+section[data-testid="stSidebar"] div.stButton button[data-testid="stBaseButton-tertiary"]:hover {
+    color: #c0392b;
+}
+
+section[data-testid="stSidebar"] .st-key-new_chat button {
+    background-color: #214d9b !important;
+    color: #ffffff !important;
+    justify-content: center !important;
+    margin-bottom: 8px;
 }
 
 /* Interface subtitle */

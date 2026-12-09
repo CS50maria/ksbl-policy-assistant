@@ -3,7 +3,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import List, Literal
+from typing import List, Literal, Optional
 
 from fastapi import (
     FastAPI,
@@ -25,7 +25,15 @@ from app.db.database import (
     set_user_active,
     log_chat,
     set_chat_feedback,
-    chat_activity
+    chat_activity,
+    create_conversation,
+    list_conversations,
+    conversation_belongs_to,
+    get_conversation_turns,
+    start_turn,
+    finish_turn,
+    discard_turn,
+    delete_conversation
 )
 
 from app.auth.authentication import (
@@ -96,6 +104,12 @@ class ChatRequest(BaseModel):
     question: str = Field(max_length=1000)
     # The last few messages, so follow-up questions make sense
     history: List[ChatMessage] = Field(default_factory=list, max_length=10)
+    # Saved conversation to add this question to (None = don't save)
+    conversation_id: Optional[int] = None
+
+
+class ConversationRequest(BaseModel):
+    title: str = Field(default="New chat", max_length=200)
 
 
 class FeedbackRequest(BaseModel):
@@ -508,9 +522,53 @@ def admin_set_user_status(
     return {"success": True, "message": f"{user['full_name']} was {state}."}
 
 
+# ---------------- CHAT HISTORY ----------------
+
+@app.get("/conversations")
+def get_conversations(
+    current_user: dict = Depends(get_authenticated_user)
+):
+    return {"conversations": list_conversations(current_user["id"])}
+
+
+@app.post("/conversations")
+def new_conversation(
+    request: ConversationRequest,
+    current_user: dict = Depends(get_authenticated_user)
+):
+    conversation_id = create_conversation(current_user["id"], request.title)
+    return {"id": conversation_id}
+
+
+@app.get("/conversations/{conversation_id}")
+def get_conversation(
+    conversation_id: int,
+    current_user: dict = Depends(get_authenticated_user)
+):
+
+    turns = get_conversation_turns(conversation_id, current_user["id"])
+
+    if turns is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    return {"id": conversation_id, "turns": turns}
+
+
+@app.delete("/conversations/{conversation_id}")
+def remove_conversation(
+    conversation_id: int,
+    current_user: dict = Depends(get_authenticated_user)
+):
+
+    if not delete_conversation(conversation_id, current_user["id"]):
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    return {"success": True}
+
+
 # ---------------- AI CHAT ENDPOINTS ----------------
 
-def _check_question(request):
+def _check_question(request, user):
 
     if not request.question.strip():
         raise HTTPException(
@@ -518,7 +576,39 @@ def _check_question(request):
             detail="Please enter a question."
         )
 
+    if request.conversation_id is not None and not conversation_belongs_to(
+        request.conversation_id, user["id"]
+    ):
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+
     return [m.model_dump() for m in request.history]
+
+
+def _start_turn(request):
+    """Save the question in its conversation; returns the turn id or None."""
+
+    if request.conversation_id is None:
+        return None
+
+    try:
+        return start_turn(request.conversation_id, request.question)
+    except Exception:
+        logger.exception("Could not save the question to the conversation")
+        return None
+
+
+def _finish_turn(turn_id, result, log_id):
+
+    if turn_id is None:
+        return
+
+    try:
+        if result is None:
+            discard_turn(turn_id)
+        else:
+            finish_turn(turn_id, result["answer"], result["sources"], log_id)
+    except Exception:
+        logger.exception("Could not save the answer to the conversation")
 
 
 def _sources_text(sources):
@@ -561,8 +651,9 @@ def chat(
     current_user: dict = Depends(get_authenticated_user)
 ):
 
-    history = _check_question(request)
+    history = _check_question(request, current_user)
     started = time.perf_counter()
+    turn_id = _start_turn(request)
 
     try:
 
@@ -574,12 +665,16 @@ def chat(
 
     except PermissionError as error:
 
+        _finish_turn(turn_id, None, None)
+
         raise HTTPException(
             status_code=403,
             detail=str(error)
         )
 
     except ValueError as error:
+
+        _finish_turn(turn_id, None, None)
 
         raise HTTPException(
             status_code=400,
@@ -590,6 +685,7 @@ def chat(
 
         logger.exception("Chat failed")
         _log(current_user, request.question, None, started, type(error).__name__)
+        _finish_turn(turn_id, None, None)
 
         raise HTTPException(
             status_code=500,
@@ -597,6 +693,7 @@ def chat(
         )
 
     log_id = _log(current_user, request.question, result, started)
+    _finish_turn(turn_id, result, log_id)
 
     return {
         "success": True,
@@ -621,7 +718,7 @@ def chat_stream(
       {"type": "error", "detail": "..."}           (instead of done)
     """
 
-    history = _check_question(request)
+    history = _check_question(request, current_user)
 
     if current_user["role"] not in ("student", "faculty", "admin"):
         raise HTTPException(status_code=403, detail="Invalid user role.")
@@ -629,6 +726,8 @@ def chat_stream(
     def events():
 
         started = time.perf_counter()
+        turn_id = _start_turn(request)
+        finished = False
 
         try:
 
@@ -643,6 +742,8 @@ def chat_stream(
                     continue
 
                 log_id = _log(current_user, request.question, value, started)
+                _finish_turn(turn_id, value, log_id)
+                finished = True
 
                 yield json.dumps({
                     "type": "done",
@@ -656,6 +757,9 @@ def chat_stream(
 
             logger.exception("Streaming chat failed")
             _log(current_user, request.question, None, started, type(error).__name__)
+
+            if not finished:
+                _finish_turn(turn_id, None, None)
 
             yield json.dumps({
                 "type": "error",
