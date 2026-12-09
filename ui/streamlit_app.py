@@ -508,6 +508,16 @@ def show_header(subtitle):
 
 # ---------------- CHAT AREA (SHARED) ----------------
 
+def ask_suggestion(question):
+    """A suggested question was clicked. The new question and its answer
+    appear at the bottom of the conversation, so close the suggestion list
+    (the conversation moves up) and confirm the click straight away."""
+
+    st.session_state.pending_question = question
+    st.session_state.pop("selected_topic", None)
+    st.toast(f"Asking: {question}", icon=":material/forum:")
+
+
 def show_chat(topics, placeholder):
 
     st.subheader("How can I help you today?")
@@ -534,9 +544,12 @@ def show_chat(topics, placeholder):
 
             column = col1 if index % 2 == 0 else col2
 
-            if column.button(suggested, key=f"suggest_{topic}_{index}"):
-                st.session_state.pending_question = suggested
-                st.rerun()
+            column.button(
+                suggested,
+                key=f"suggest_{topic}_{index}",
+                on_click=ask_suggestion,
+                args=(suggested,)
+            )
 
     st.divider()
 
