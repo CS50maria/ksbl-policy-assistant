@@ -69,6 +69,21 @@ def store_chunks(chunks, document_name, category):
     return len(documents)
 
 
+# ---------------- DELETE DOCUMENT CHUNKS ----------------
+
+def delete_document_chunks(document_name, category):
+    """Remove every stored chunk of one document in one category."""
+
+    collection.delete(
+        where={
+            "$and": [
+                {"document_name": document_name},
+                {"category": category}
+            ]
+        }
+    )
+
+
 # ---------------- GET COLLECTION ----------------
 
 def get_collection():

@@ -5,3 +5,9 @@ __pycache__/
 *.pyc
 *.db
 chroma_db/
+
+# Uploaded policy documents are app data, not code
+data/policies/*/
+
+# Local Claude Code settings
+.claude/

@@ -27,6 +27,7 @@ from app.auth.authentication import (
 
 from app.rag.rag_pipeline import ask_policy_assistant
 from app.ingestion.ingest import ingest_document
+from app.ingestion.vector_store import delete_document_chunks
 
 
 # ---------------- CONFIGURATION ----------------
@@ -36,6 +37,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 POLICY_DIR = BASE_DIR / "data" / "policies"
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
+
+POLICY_CATEGORIES = ("academic", "faculty", "hr", "it")
 
 MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB
 
@@ -327,6 +330,70 @@ async def upload_policy_document(
 
     finally:
         await file.close()
+
+
+# ---------------- ADMIN LIST POLICY DOCUMENTS ----------------
+
+@app.get("/admin/policies")
+def list_policy_documents(
+    admin: dict = Depends(require_role("admin"))
+):
+
+    documents = []
+
+    for category in POLICY_CATEGORIES:
+
+        category_folder = POLICY_DIR / category
+
+        if not category_folder.is_dir():
+            continue
+
+        for file_path in sorted(category_folder.iterdir()):
+
+            if file_path.suffix.lower() in ALLOWED_EXTENSIONS:
+
+                documents.append({
+                    "document_name": file_path.name,
+                    "category": category,
+                    "size_kb": round(file_path.stat().st_size / 1024, 1)
+                })
+
+    return {"documents": documents}
+
+
+# ---------------- ADMIN DELETE POLICY DOCUMENT ----------------
+
+@app.delete("/admin/policies/{category}/{document_name}")
+def delete_policy_document(
+    category: Literal["academic", "faculty", "hr", "it"],
+    document_name: str,
+    admin: dict = Depends(require_role("admin"))
+):
+
+    # Only accept a bare filename, never a path
+    if Path(document_name).name != document_name:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid document name."
+        )
+
+    file_path = POLICY_DIR / category / document_name
+
+    if not file_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found in this category."
+        )
+
+    # Remove the chunks first, so the assistant stops using the document
+    delete_document_chunks(document_name, category)
+
+    file_path.unlink()
+
+    return {
+        "success": True,
+        "message": f"{document_name} was deleted from {category}."
+    }
 
 
 # ---------------- AI CHAT ENDPOINT ----------------

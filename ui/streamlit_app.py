@@ -4,6 +4,7 @@ import streamlit as st
 import requests
 
 from pathlib import Path
+from urllib.parse import quote
 from dotenv import load_dotenv
 
 
@@ -39,7 +40,9 @@ defaults = {
     "user": None,
     "signup_message": None,
     "messages": [],
-    "pending_question": None
+    "pending_question": None,
+    "uploader_key": 0,
+    "admin_messages": []
 }
 
 for key, value in defaults.items():
@@ -77,13 +80,86 @@ def logout():
     st.session_state.auth_mode = "Login"
     st.session_state.messages = []
     st.session_state.pending_question = None
+    st.session_state.admin_messages = []
+
+    # The topic picker owns this key; it may be removed but not reassigned
+    st.session_state.pop("selected_topic", None)
 
     st.rerun()
+
+
+# ---------------- CHAT TOPICS ----------------
+# Topic buttons on the chat page, like a campus helpdesk. Picking a topic
+# shows ready-made questions for it; users can still type anything.
+
+STUDENT_TOPICS = {
+    "📅 Attendance": [
+        "What is the attendance policy?",
+        "What happens if my attendance is below 80%?",
+        "How do I get a medical absence excused?"
+    ],
+    "🎓 Grades & GPA": [
+        "How are my grades calculated?",
+        "What is the grading scale?",
+        "What GPA puts me on probation?",
+        "How do I request a grade review?"
+    ],
+    "📝 Exams": [
+        "What are the examination rules?",
+        "What if I miss an exam?",
+        "What happens if someone cheats in an exam?"
+    ],
+    "🏖️ Leave & Breaks": [
+        "Can I take a semester off?",
+        "What happens if I don't register for a semester?"
+    ],
+    "💰 Fees": [
+        "How much does a make-up exam cost?",
+        "Is there a fee for a grade review?",
+        "Do I pay fees during a semester break?"
+    ],
+    "🎖️ Scholarships": [
+        "What scholarships does KSBL offer?",
+        "How do I apply for a scholarship?",
+        "What GPA do I need to keep my scholarship?"
+    ]
+}
+
+FACULTY_TOPICS = {
+    "📚 Teaching Load": [
+        "How many courses do full-time faculty teach?",
+        "How many office hours must I hold?",
+        "What if I have to miss a class?"
+    ],
+    "📝 Exams & Grading": [
+        "When must I submit final exam papers?",
+        "When must final grades be entered?",
+        "How do I change a grade after submission?"
+    ],
+    "🏖️ Leave": [
+        "How much annual leave do I get?",
+        "Can I carry forward unused leave?",
+        "What is the maternity and paternity leave policy?"
+    ],
+    "🔬 Research": [
+        "How much is the faculty research grant?",
+        "When are research grant applications reviewed?",
+        "Is there a bonus for publishing a paper?"
+    ],
+    "🎤 Development": [
+        "How much can I claim for conferences or training?"
+    ],
+    "🎓 Student Policies": [
+        "What is the student attendance policy?",
+        "How are student grades calculated?"
+    ]
+}
 
 
 # ---------------- CHAT API ----------------
 
 def send_chat_message(question):
+    """Ask the backend. Returns (result, error_message); one of them is None."""
 
     token = st.session_state.access_token
 
@@ -105,63 +181,67 @@ def send_chat_message(question):
             logout()
 
         if response.status_code == 403:
-            st.error("You do not have permission to access this resource.")
-            return None
+            return None, "You do not have permission to access this resource."
 
         if response.status_code != 200:
-            st.error(get_error_message(response))
-            return None
+            return None, get_error_message(response)
 
-        return response.json()
+        return response.json(), None
 
     except requests.exceptions.Timeout:
-        st.error("The AI response took too long. Please try again.")
+        return None, "The AI response took too long. Please try again."
 
     except requests.exceptions.ConnectionError:
-        st.error("Cannot connect to the backend server.")
+        return None, "Cannot connect to the backend server."
 
     except (requests.exceptions.RequestException, ValueError):
-        st.error("Unable to process your question. Please try again.")
-
-    return None
+        return None, "Unable to process your question. Please try again."
 
 
 # ---------------- DISPLAY CHAT HISTORY ----------------
+
+def render_message(message):
+
+    if message.get("error"):
+        st.error(message["content"])
+        return
+
+    st.write(message["content"])
+
+    # Display policy citations
+    sources = message.get("sources", [])
+
+    if sources:
+
+        st.markdown("**Sources:**")
+
+        for source in sources:
+
+            document = source.get(
+                "document_name", "Unknown document"
+            )
+
+            page = source.get("page")
+
+            category = source.get("category", "")
+
+            citation = f"📄 {document}"
+
+            if page is not None:
+                citation += f" — Page {page}"
+
+            if category:
+                citation += f" ({category})"
+
+            st.caption(citation)
+
 
 def display_messages():
 
     for message in st.session_state.messages:
 
         with st.chat_message(message["role"]):
-
-            st.write(message["content"])
-
-            # Display policy citations
-            sources = message.get("sources", [])
-
-            if sources:
-
-                st.markdown("**Sources:**")
-
-                for source in sources:
-
-                    document = source.get(
-                        "document_name", "Unknown document"
-                    )
-
-                    page = source.get("page")
-
-                    category = source.get("category", "")
-
-                    citation = f"📄 {document}"
-
-                    if page is not None:
-                        citation += f" — Page {page}"
-
-                    if category:
-                        citation += f" ({category})"
-
-                    st.caption(citation)
+            render_message(message)
 
 
 # ---------------- PROCESS USER QUESTION ----------------
@@ -173,10 +253,18 @@ def process_question(question):
 
     question = question.strip()
 
-    st.session_state.messages.append({
+    # Keep a direct reference to the chat history. If the user sends another
+    # question while this one is loading, Streamlit starts a new run of the
+    # page and stops this one the next time it touches st.session_state.
+    # Saving the reply through this reference still works, so it isn't lost.
+    history = st.session_state.messages
+
+    user_message = {
         "role": "user",
         "content": question
-    })
+    }
+
+    history.append(user_message)
 
     with st.chat_message("user"):
         st.write(question)
@@ -185,48 +273,31 @@ def process_question(question):
 
         with st.spinner("Searching policies and generating your answer..."):
 
-            result = send_chat_message(question)
+            result, error = send_chat_message(question)
 
-        if result:
+            if result:
+                message = {
+                    "role": "assistant",
+                    "content": result.get("answer", "No answer was returned."),
+                    "sources": result.get("sources", [])
+                }
+            else:
+                message = {
+                    "role": "assistant",
+                    "content": error,
+                    "error": True
+                }
 
-            answer = result.get(
-                "answer",
-                "No answer was returned."
+            # Put the reply right after its own question
+            position = next(
+                i for i, item in enumerate(history) if item is user_message
             )
+            history.insert(position + 1, message)
 
-            sources = result.get("sources", [])
+        render_message(message)
 
-            st.write(answer)
-
-            if sources:
-
-                st.markdown("**Sources:**")
-
-                for source in sources:
-
-                    document = source.get(
-                        "document_name", "Unknown document"
-                    )
-
-                    page = source.get("page")
-
-                    category = source.get("category", "")
-
-                    citation = f"📄 {document}"
-
-                    if page is not None:
-                        citation += f" — Page {page}"
-
-                    if category:
-                        citation += f" ({category})"
-
-                    st.caption(citation)
-
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": answer,
-                "sources": sources
-            })
+    # Redraw so answers to earlier questions that arrived meanwhile show up
+    st.rerun()
 
 
 # ---------------- STUDENT / FACULTY CHAT ----------------
@@ -241,12 +312,7 @@ def show_chat_page(role):
 
         subtitle = "Your university policy information assistant."
 
-        suggested_questions = [
-            "What is the attendance policy?",
-            "How are grades calculated?",
-            "What is the examination policy?",
-            "What is the leave policy?"
-        ]
+        topics = STUDENT_TOPICS
 
         chat_placeholder = "Ask anything about KSBL policies..."
 
@@ -256,12 +322,7 @@ def show_chat_page(role):
 
         subtitle = "Your faculty policy information assistant."
 
-        suggested_questions = [
-            "What is the faculty attendance policy?",
-            "What are the examination procedures for faculty?",
-            "What are the faculty leave entitlements?",
-            "What is the grading policy?"
-        ]
+        topics = FACULTY_TOPICS
 
         chat_placeholder = "Ask anything about faculty policies..."
 
@@ -278,29 +339,30 @@ def show_chat_page(role):
 
     st.subheader("How can I help you today?")
 
-    st.write("Choose a question or type your own below.")
+    st.write("Pick a topic, or type your own question below.")
 
-    col1, col2 = st.columns(2)
+    # A topic from the other role's list can't be selected here
+    if st.session_state.get("selected_topic") not in topics:
+        st.session_state.pop("selected_topic", None)
 
-    with col1:
+    topic = st.pills(
+        "Topics",
+        list(topics.keys()),
+        key="selected_topic",
+        label_visibility="collapsed"
+    )
 
-        if st.button(suggested_questions[0]):
-            st.session_state.pending_question = suggested_questions[0]
-            st.rerun()
+    if topic:
 
-        if st.button(suggested_questions[1]):
-            st.session_state.pending_question = suggested_questions[1]
-            st.rerun()
+        col1, col2 = st.columns(2)
 
-    with col2:
+        for index, suggested in enumerate(topics[topic]):
 
-        if st.button(suggested_questions[2]):
-            st.session_state.pending_question = suggested_questions[2]
-            st.rerun()
+            column = col1 if index % 2 == 0 else col2
 
-        if st.button(suggested_questions[3]):
-            st.session_state.pending_question = suggested_questions[3]
-            st.rerun()
+            if column.button(suggested, key=f"suggest_{topic}_{index}"):
+                st.session_state.pending_question = suggested
+                st.rerun()
 
     st.divider()
 
@@ -348,24 +410,35 @@ def show_admin_page():
         "to the AI Policy Assistant."
     )
 
+    token = st.session_state.access_token
+    auth_header = {"Authorization": f"Bearer {token}"}
+
     category = st.selectbox(
         "Select Policy Category",
         ["academic", "faculty", "hr", "it"],
         format_func=lambda value: value.capitalize()
     )
 
+    # Changing this key gives a fresh, empty file uploader after each upload
     uploaded_files = st.file_uploader(
         "Choose policy documents",
         type=["pdf", "docx", "txt"],
-        accept_multiple_files=True
+        accept_multiple_files=True,
+        key=f"policy_uploader_{st.session_state.uploader_key}"
     )
 
+    if uploaded_files:
+        st.caption(
+            f"All {len(uploaded_files)} selected file(s) will be added to "
+            f"the **{category.capitalize()}** category."
+        )
+
     if st.button(
-        "Upload and Process Documents",
+        f"Upload to {category.capitalize()}",
         disabled=not uploaded_files
     ):
 
-        token = st.session_state.access_token
+        results = []
 
         for uploaded_file in uploaded_files:
 
@@ -377,9 +450,7 @@ def show_admin_page():
 
                     response = requests.post(
                         f"{API_BASE_URL}/admin/upload-policy",
-                        headers={
-                            "Authorization": f"Bearer {token}"
-                        },
+                        headers=auth_header,
                         data={
                             "category": category
                         },
@@ -397,29 +468,120 @@ def show_admin_page():
 
                     result = response.json()
 
-                    st.success(
-                        f"{result['document_name']} uploaded successfully! "
-                        f"({result['total_chunks']} chunks created)"
-                    )
+                    results.append((
+                        "success",
+                        f"{result['document_name']} added to "
+                        f"{category.capitalize()} "
+                        f"({result['total_chunks']} chunks created)."
+                    ))
 
                 else:
 
-                    st.error(
+                    results.append((
+                        "error",
                         f"{uploaded_file.name}: "
                         f"{get_error_message(response)}"
-                    )
+                    ))
 
             except requests.exceptions.Timeout:
 
-                st.error(
+                results.append((
+                    "error",
                     f"{uploaded_file.name}: Processing took too long."
-                )
+                ))
 
             except requests.exceptions.RequestException:
 
-                st.error(
+                results.append((
+                    "error",
                     f"{uploaded_file.name}: Unable to connect to the backend."
-                )
+                ))
+
+        # Keep the results, clear the file uploader and refresh the list
+        st.session_state.admin_messages = results
+        st.session_state.uploader_key += 1
+        st.rerun()
+
+    for kind, text in st.session_state.admin_messages:
+
+        if kind == "success":
+            st.success(text)
+        else:
+            st.error(text)
+
+    st.divider()
+
+    # ---------------- UPLOADED DOCUMENTS ----------------
+
+    st.subheader("Uploaded Documents")
+
+    try:
+
+        response = requests.get(
+            f"{API_BASE_URL}/admin/policies",
+            headers=auth_header,
+            timeout=10
+        )
+
+        documents = (
+            response.json().get("documents", [])
+            if response.status_code == 200 else None
+        )
+
+    except (requests.exceptions.RequestException, ValueError):
+
+        documents = None
+
+    if documents is None:
+
+        st.error("Unable to load the document list.")
+
+    elif not documents:
+
+        st.info("No policy documents have been uploaded yet.")
+
+    else:
+
+        for document in documents:
+
+            name = document["document_name"]
+            doc_category = document["category"]
+
+            col1, col2, col3 = st.columns([6, 2, 1.2])
+
+            col1.write(f"📄 {name}")
+            col2.write(doc_category.capitalize())
+
+            if col3.button(
+                "Delete",
+                key=f"delete_{doc_category}_{name}"
+            ):
+
+                try:
+
+                    response = requests.delete(
+                        f"{API_BASE_URL}/admin/policies/"
+                        f"{doc_category}/{quote(name)}",
+                        headers=auth_header,
+                        timeout=30
+                    )
+
+                    if response.status_code == 200:
+                        st.session_state.admin_messages = [
+                            ("success", response.json()["message"])
+                        ]
+                    else:
+                        st.session_state.admin_messages = [
+                            ("error", get_error_message(response))
+                        ]
+
+                except requests.exceptions.RequestException:
+
+                    st.session_state.admin_messages = [
+                        ("error", "Unable to connect to the backend.")
+                    ]
+
+                st.rerun()
 
     st.divider()
 
@@ -462,6 +624,7 @@ header, footer {
 
 /* Login panels */
 
+.st-key-login_layout div[data-testid="stColumn"]:first-child,
 .st-key-login_layout div[data-testid="column"]:first-child {
     background: linear-gradient(145deg, #173c78, #091a40);
     border-radius: 20px 0 0 20px;
@@ -469,6 +632,7 @@ header, footer {
     min-height: 95vh;
 }
 
+.st-key-login_layout div[data-testid="stColumn"]:last-child,
 .st-key-login_layout div[data-testid="column"]:last-child {
     background-color: #ffffff;
     border-radius: 0 20px 20px 0;

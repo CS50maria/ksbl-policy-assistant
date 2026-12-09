@@ -108,7 +108,17 @@ python -m scripts.create_admin
 ```
 
 Then log in as the admin in the Streamlit app and upload policy documents.
-Students and faculty can sign up themselves and start asking questions.
+The admin page also lists every uploaded document with a Delete button.
+Students and faculty can sign up themselves and start asking questions,
+either by typing or by picking a topic (Attendance, Fees, Scholarships...)
+and one of its suggested questions.
+
+### Sample policies for testing
+
+`sample_policies/` has two made-up policy PDFs (clearly marked as samples):
+upload `KSBL_Academic_Policy_SAMPLE.pdf` as **Academic** and
+`KSBL_Faculty_Policy_SAMPLE.pdf` as **Faculty**. Upload one category at a
+time: every file in one upload goes into the selected category.
 
 ## Notes
 
