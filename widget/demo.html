@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Help Desk – widget demo</title>
+  <style>
+    body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; color: #17243b; background: #f5f6f8; }
+    header { background: #17243b; color: #fff; padding: 18px 40px; font-size: 20px; font-weight: 600; }
+    main { max-width: 900px; margin: 40px auto; padding: 0 24px; }
+    h1 { margin-top: 0; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+    .card { background: #fff; border: 1px solid #dde3ee; border-radius: 14px; padding: 18px; }
+    .card h3 { margin: 0 0 6px; }
+    .note { margin-top: 32px; font-size: 14px; color: #4a5872; background: #e8edf6; padding: 14px 18px; border-radius: 12px; }
+    code { background: #fff; padding: 2px 6px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <header>Help Desk (demo page)</header>
+  <main>
+    <h1>How can we help?</h1>
+    <p>This page stands in for the help-desk website. The round button in the
+       bottom-right corner is the Policy Assistant widget.</p>
+
+    <div class="cards">
+      <div class="card"><h3>IT support</h3><p>Accounts, Wi-Fi and lab computers.</p></div>
+      <div class="card"><h3>Registrar</h3><p>Registration, transcripts and exams.</p></div>
+      <div class="card"><h3>HR</h3><p>Leave, benefits and staff policies.</p></div>
+    </div>
+
+    <div class="note">
+      To add the widget to another page, paste this line before <code>&lt;/body&gt;</code>:<br><br>
+      <code>&lt;script src="http://localhost:8000/widget/ksbl-chat.js" data-app-url="http://localhost:8501"&gt;&lt;/script&gt;</code><br><br>
+      and add that page's address (for example <code>http://localhost:5500</code>) to
+      <code>ALLOWED_ORIGINS</code> in the backend's <code>.env</code>.
+    </div>
+  </main>
+
+  <script src="/widget/ksbl-chat.js" data-app-url="http://localhost:8501"></script>
+</body>
+</html>

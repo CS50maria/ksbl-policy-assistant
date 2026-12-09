@@ -400,9 +400,14 @@ def render_message(message, index):
 
         widget_key = f"feedback_{message['log_id']}"
 
+        # A saved chat shows the rating given earlier (1 = up, -1 = down;
+        # st.feedback counts thumbs as 1 = up, 0 = down)
+        saved = {1: 1, -1: 0}.get(message.get("feedback"))
+
         st.feedback(
             "thumbs",
             key=widget_key,
+            default=saved,
             on_change=send_feedback,
             args=(message["log_id"], widget_key)
         )
@@ -597,7 +602,8 @@ def open_conversation(conversation_id):
             "role": "assistant",
             "content": turn["answer"],
             "sources": turn["sources"],
-            "log_id": turn["log_id"]
+            "log_id": turn["log_id"],
+            "feedback": turn.get("feedback")
         })
 
     st.session_state.messages = messages
@@ -1029,7 +1035,8 @@ def show_admin_users():
 
     st.subheader("User Management")
     st.write("Deactivated users can't log in or ask questions until "
-             "they are activated again.")
+             "they are activated again. New faculty accounts wait (🟡) until "
+             "you approve them, since faculty can read HR and faculty policies.")
 
     try:
         response = requests.get(
@@ -1069,15 +1076,24 @@ def show_admin_users():
         name.write(user["full_name"])
         email.write(user["email"])
         role.write(user["role"].capitalize())
-        status.write("🟢 Active" if user["is_active"] else "⚪ Inactive")
+        pending = bool(user.get("pending_approval"))
+
+        if pending:
+            status.write("🟡 Waiting")
+        else:
+            status.write("🟢 Active" if user["is_active"] else "⚪ Inactive")
 
         if user["id"] == me:
             action.caption("You")
             continue
 
-        label = "Deactivate" if user["is_active"] else "Activate"
+        if pending:
+            label = "Approve"
+        else:
+            label = "Deactivate" if user["is_active"] else "Activate"
 
-        if action.button(label, key=f"user_{user['id']}"):
+        if action.button(label, key=f"user_{user['id']}",
+                         type="primary" if pending else "secondary"):
 
             try:
                 response = requests.patch(
@@ -1711,10 +1727,16 @@ else:
 
                                 if response.status_code == 200:
 
-                                    st.session_state.signup_message = (
-                                        "Account created successfully! "
-                                        "Please log in."
-                                    )
+                                    if role.lower() == "faculty":
+                                        st.session_state.signup_message = (
+                                            response.json().get("message")
+                                            or "Account created."
+                                        )
+                                    else:
+                                        st.session_state.signup_message = (
+                                            "Account created successfully! "
+                                            "Please log in."
+                                        )
 
                                     st.session_state.auth_mode = "Login"
 

@@ -103,7 +103,33 @@ def initialize_database():
             )
         """)
 
+        # Faculty sign-ups wait for an admin to approve them (added later,
+        # so older databases get the column here)
+        columns = [row["name"] for row in cursor.execute("PRAGMA table_info(users)")]
+        if "pending_approval" not in columns:
+            cursor.execute(
+                "ALTER TABLE users ADD COLUMN pending_approval INTEGER NOT NULL DEFAULT 0"
+            )
+
         connection.commit()
+
+    finally:
+        connection.close()
+
+
+def delete_old_chat_logs(days):
+    """Log retention: remove monitoring rows older than this many days."""
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            "DELETE FROM chat_logs WHERE created_at < datetime('now', ?)",
+            (f"-{int(days)} days",)
+        )
+        connection.commit()
+
+        return cursor.rowcount
 
     finally:
         connection.close()
@@ -134,9 +160,10 @@ def get_user_by_email(email):
 
 # ---------------- CREATE USER ----------------
 
-def create_user(full_name, email, password_hash, role):
+def create_user(full_name, email, password_hash, role, pending_approval=False):
     """
-    Insert a new user into the database.
+    Insert a new user into the database. A pending user cannot log in
+    until an admin approves (activates) the account.
     """
 
     connection = get_connection()
@@ -149,14 +176,18 @@ def create_user(full_name, email, password_hash, role):
                 full_name,
                 email,
                 password_hash,
-                role
+                role,
+                is_active,
+                pending_approval
             )
-            VALUES (?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?)
         """, (
             full_name.strip(),
             email.strip().lower(),
             password_hash,
-            role.lower()
+            role.lower(),
+            0 if pending_approval else 1,
+            1 if pending_approval else 0
         ))
 
         connection.commit()
@@ -175,8 +206,9 @@ def list_users():
 
     try:
         rows = connection.execute("""
-            SELECT id, full_name, email, role, is_active, created_at
-            FROM users ORDER BY role, full_name
+            SELECT id, full_name, email, role, is_active, pending_approval,
+                   created_at
+            FROM users ORDER BY pending_approval DESC, role, full_name
         """).fetchall()
 
         return [dict(row) for row in rows]
@@ -186,13 +218,14 @@ def list_users():
 
 
 def set_user_active(user_id, is_active):
-    """Returns the number of users changed (0 if the id does not exist)."""
+    """Returns the number of users changed (0 if the id does not exist).
+    Activating a pending account also approves it."""
 
     connection = get_connection()
 
     try:
         cursor = connection.execute(
-            "UPDATE users SET is_active = ? WHERE id = ?",
+            "UPDATE users SET is_active = ?, pending_approval = 0 WHERE id = ?",
             (1 if is_active else 0, user_id)
         )
         connection.commit()
@@ -348,8 +381,12 @@ def list_conversations(user_id, limit=50):
 
     try:
         rows = connection.execute("""
-            SELECT id, title, created_at, updated_at FROM conversations
-            WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?
+            SELECT id, title, created_at, updated_at FROM conversations c
+            WHERE user_id = ?
+              -- a chat whose first question failed has nothing to show
+              AND EXISTS (SELECT 1 FROM conversation_turns t
+                          WHERE t.conversation_id = c.id)
+            ORDER BY updated_at DESC, id DESC LIMIT ?
         """, (user_id, limit)).fetchall()
 
         return [dict(row) for row in rows]
@@ -382,8 +419,10 @@ def get_conversation_turns(conversation_id, user_id):
 
     try:
         rows = connection.execute("""
-            SELECT question, answer, sources, log_id FROM conversation_turns
-            WHERE conversation_id = ? AND answer IS NOT NULL ORDER BY id
+            SELECT t.question, t.answer, t.sources, t.log_id, l.feedback
+            FROM conversation_turns t
+            LEFT JOIN chat_logs l ON l.id = t.log_id
+            WHERE t.conversation_id = ? AND t.answer IS NOT NULL ORDER BY t.id
         """, (conversation_id,)).fetchall()
 
         return [
@@ -391,7 +430,8 @@ def get_conversation_turns(conversation_id, user_id):
                 "question": row["question"],
                 "answer": row["answer"],
                 "sources": json.loads(row["sources"] or "[]"),
-                "log_id": row["log_id"]
+                "log_id": row["log_id"],
+                "feedback": row["feedback"]
             }
             for row in rows
         ]

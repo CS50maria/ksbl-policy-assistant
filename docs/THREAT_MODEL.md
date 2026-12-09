@@ -38,14 +38,16 @@ Status: **Done** = implemented and tested; **Partial** = limited; **Planned**
 | T9 | **Path traversal** | Delete or download `../../users.db` | Filenames are reduced to a bare name; category must be one of four values; tested (404) | Done |
 | T10 | **Downloading a restricted file** | Student opens `/documents/faculty/...` | The download endpoint checks the role's categories. Tested (403) | Done |
 | T11 | **Self-registration as admin** | Sign-up with role "admin" | Sign-up only accepts student or faculty; admins are created with `scripts/create_admin.py` on the server | Done |
-| T12 | **Fake role at sign-up** | A student signs up as faculty | Not prevented today: anyone can pick "Faculty". Fix: verify `@ksbl.edu.pk` email or have faculty accounts approved by an admin | Planned |
-| T13 | **Sensitive data in logs** | Questions about a student's illness stored indefinitely | Logs store user id and role, not email, in the server log; only admins see the Activity tab. Fix: retention limit (e.g. 90 days) and a privacy notice | Partial |
+| T12 | **Fake role at sign-up** | A student signs up as faculty | New faculty accounts cannot log in until an admin approves them in the Users tab (`FACULTY_NEEDS_APPROVAL`). The account's status is only revealed after a correct password. Tested | Done |
+| T13 | **Sensitive data in logs** | Questions about a student's illness stored indefinitely | Logs store user id and role, not email, in the server log; only admins see the Activity tab; rows older than `LOG_RETENTION_DAYS` (default 180) are deleted when the backend starts. Still to do: a privacy notice | Partial |
 | T14 | **Data sent to a third party** | With Groq, questions and policy excerpts leave the campus | Choose Ollama for fully local processing; with Groq, only the question, recent messages and retrieved excerpts are sent (no names or emails) | Done (configurable) |
-| T15 | **Denial of service / cost abuse** | Script sends thousands of questions | Question length capped at 1,000 characters and history at 10 messages; login required. Fix: per-user rate limit on `/chat` | Partial |
+| T15 | **Denial of service / cost abuse** | Script sends thousands of questions | Question length capped at 1,000 characters and history at 10 messages; login required; at most `QUESTIONS_PER_MINUTE` (default 10) questions per user per minute (HTTP 429). Tested | Done (in memory; resets on restart) |
 | T16 | **Traffic interception** | Password sniffed on campus Wi-Fi | Local demo uses HTTP. Fix: serve behind HTTPS (reverse proxy) before real use | Planned |
 | T17 | **Secrets leaked** | `.env` with the JWT secret or Groq key pushed to GitHub | `.env`, `venv/` and `data/` are git-ignored; `.env.example` has placeholders only | Done |
 | T18 | **Outdated policy answers** | An old version stays uploaded next to the new one | Admin document list with delete; unanswered and 👎 questions show gaps. Fix: version/effective-date field | Partial |
 | T19 | **Reading someone else's chats** | Student calls `/conversations/5` with another user's id | Every conversation query is filtered by the logged-in user's id; other users get 404. Tested | Done |
+| T20 | **Another website using the API** | A copied page embeds the chat widget to collect logins | The browser only lets sites listed in `ALLOWED_ORIGINS` call the API (CORS); others are refused. The widget runs in a shadow root, shows answers as escaped text (no HTML from the model), and keeps the token in `sessionStorage`, cleared when the tab closes. Tested | Done |
+| T21 | **Weak page hosting the widget** | The help-desk page has a script injection bug | Any script on that page could read the widget's token. Only list trusted sites in `ALLOWED_ORIGINS`; tokens expire after 60 minutes | Partial |
 
 ## Residual risks
 

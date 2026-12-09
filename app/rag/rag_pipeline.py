@@ -1,7 +1,7 @@
 
 import re
 
-from app.rag.retriever import retrieve_relevant_chunks
+from app.rag.retriever import retrieve_relevant_chunks, tokenize
 from app.rag.answer_generator import (
     build_messages,
     collect_sources,
@@ -59,6 +59,35 @@ def _retrieve(question, user_role, history):
     return retrieve_relevant_chunks(f"{previous} {question}", categories, top_k=5)
 
 
+# A source is shown under an answer only if the answer uses its wording:
+# at least this many of the source's words, or one of its numbers.
+SOURCE_MIN_SHARED_WORDS = 4
+
+
+def _words(text):
+    # Longer words and numbers like 80 or 4.2 (single digits such as
+    # section numbers match too easily)
+    return {t for t in tokenize(text) if len(t) > 3 or (t[0].isdigit() and len(t) > 1)}
+
+
+def sources_used(answer, sources):
+    """Drop sources the answer did not draw on (e.g. a "Contact" section
+    that was retrieved but not used). The best match is always kept."""
+
+    answer_words = _words(answer)
+    used = []
+
+    for index, source in enumerate(sources):
+
+        shared = answer_words & _words(source["passage"])
+        shares_number = any(word[0].isdigit() for word in shared)
+
+        if index == 0 or shares_number or len(shared) >= SOURCE_MIN_SHARED_WORDS:
+            used.append(source)
+
+    return used
+
+
 def _finish(answer, chunks):
     """Final result. A refusal shows no sources: nothing was used."""
 
@@ -69,7 +98,7 @@ def _finish(answer, chunks):
         "success": True,
         "answer": answer,
         "answered": answered,
-        "sources": retrieved if answered else [],
+        "sources": sources_used(answer, retrieved) if answered else [],
         # Everything the search returned, for logging and the evaluation
         "retrieved_sources": retrieved
     }

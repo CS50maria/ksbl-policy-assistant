@@ -1,7 +1,10 @@
 
 import json
 import logging
+import os
+import threading
 import time
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import List, Literal, Optional
 
@@ -13,12 +16,15 @@ from fastapi import (
     File,
     Form
 )
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.db.database import (
     initialize_database,
+    delete_old_chat_logs,
     get_user_by_email,
     get_user_by_id,
     list_users,
@@ -65,6 +71,23 @@ POLICY_CATEGORIES = ("academic", "faculty", "hr", "it")
 
 MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB
 
+# The pop-up chat widget (widget/ksbl-chat.js) runs on other websites, such
+# as the KSBL help-desk page. Browsers only let it call this API from the
+# sites listed here (comma separated in .env).
+WIDGET_DIR = BASE_DIR / "widget"
+ALLOWED_ORIGINS = [
+    origin.strip() for origin in os.getenv(
+        "ALLOWED_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000"
+    ).split(",") if origin.strip()
+]
+
+# Questions one user may ask per minute (stops one account from running
+# up the model bill or slowing everyone down)
+QUESTIONS_PER_MINUTE = int(os.getenv("QUESTIONS_PER_MINUTE", "10"))
+
+# Monitoring log rows older than this are deleted when the backend starts
+LOG_RETENTION_DAYS = int(os.getenv("LOG_RETENTION_DAYS", "180"))
+
 # Server log: one line per question (who asked is the user id, not email)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ksbl")
@@ -79,6 +102,19 @@ app = FastAPI(
 )
 
 security = HTTPBearer()
+
+# Only the listed sites may call the API from a browser. Logins use a
+# bearer token, not cookies, so no credentials mode is needed.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST", "DELETE", "PATCH"],
+    allow_headers=["Authorization", "Content-Type"]
+)
+
+# Serves widget/ksbl-chat.js and the demo page at /widget/...
+if WIDGET_DIR.is_dir():
+    app.mount("/widget", StaticFiles(directory=WIDGET_DIR, html=True), name="widget")
 
 
 # ---------------- REQUEST MODELS ----------------
@@ -126,6 +162,11 @@ class UserStatusRequest(BaseModel):
 @app.on_event("startup")
 def startup():
     initialize_database()
+
+    removed = delete_old_chat_logs(LOG_RETENTION_DAYS)
+    if removed:
+        logger.info("Deleted %s chat log rows older than %s days",
+                    removed, LOG_RETENTION_DAYS)
 
 
 # ---------------- BASIC ROUTES ----------------
@@ -515,7 +556,11 @@ def admin_set_user_status(
         raise HTTPException(status_code=404, detail="User not found.")
 
     set_user_active(user_id, request.is_active)
-    state = "activated" if request.is_active else "deactivated"
+
+    if request.is_active and user["pending_approval"]:
+        state = "approved"
+    else:
+        state = "activated" if request.is_active else "deactivated"
 
     logger.info("admin=%s %s user=%s", admin["id"], state, user_id)
 
@@ -568,6 +613,33 @@ def remove_conversation(
 
 # ---------------- AI CHAT ENDPOINTS ----------------
 
+_recent_questions = defaultdict(deque)     # user id -> times of recent questions
+_questions_lock = threading.Lock()
+
+
+def _check_rate_limit(user):
+    """At most QUESTIONS_PER_MINUTE questions per user per minute.
+    Kept in memory: a backend restart clears it."""
+
+    now = time.time()
+
+    with _questions_lock:
+
+        times = _recent_questions[user["id"]]
+
+        while times and now - times[0] > 60:
+            times.popleft()
+
+        if len(times) >= QUESTIONS_PER_MINUTE:
+            wait = int(60 - (now - times[0])) + 1
+            raise HTTPException(
+                status_code=429,
+                detail=f"You're asking very quickly. Please wait {wait} seconds and try again."
+            )
+
+        times.append(now)
+
+
 def _check_question(request, user):
 
     if not request.question.strip():
@@ -580,6 +652,8 @@ def _check_question(request, user):
         request.conversation_id, user["id"]
     ):
         raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    _check_rate_limit(user)
 
     return [m.model_dump() for m in request.history]
 

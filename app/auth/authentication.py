@@ -21,6 +21,9 @@ JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY")
 JWT_ALGORITHM = "HS256"
 TOKEN_EXPIRE_MINUTES = 60
 
+# Faculty sign-ups must be approved by an admin before they can log in
+FACULTY_NEEDS_APPROVAL = os.getenv("FACULTY_NEEDS_APPROVAL", "true").strip().lower() != "false"
+
 # ---------------- FAILED LOGIN LIMIT ----------------
 # After MAX_FAILED_LOGINS wrong passwords for one email within
 # LOCKOUT_SECONDS, that email is locked for LOCKOUT_SECONDS. This stops
@@ -101,7 +104,18 @@ def register_user(full_name, email, password, role):
             bcrypt.gensalt()
         ).decode("utf-8")
 
-        create_user(full_name, email, password_hash, role)
+        # Anyone can pick "faculty" on the sign-up form, and faculty see HR
+        # and faculty policies, so an admin approves those accounts first.
+        needs_approval = role == "faculty" and FACULTY_NEEDS_APPROVAL
+
+        create_user(full_name, email, password_hash, role,
+                    pending_approval=needs_approval)
+
+        if needs_approval:
+            return True, (
+                "Account created. An administrator will approve your faculty "
+                "account before you can log in."
+            )
 
         return True, "Account created successfully."
 
@@ -131,9 +145,6 @@ def login_user(email, password):
             _record_failure(email)
             return False, "Invalid email or password."
 
-        if not user["is_active"]:
-            return False, "This account is inactive."
-
         password_matches = bcrypt.checkpw(
             password.encode("utf-8"),
             user["password_hash"].encode("utf-8")
@@ -144,6 +155,16 @@ def login_user(email, password):
             return False, "Invalid email or password."
 
         _clear_failures(email)
+
+        # Checked after the password, so a stranger can't learn the
+        # account's status by guessing emails
+        if not user["is_active"]:
+            if user["pending_approval"]:
+                return False, (
+                    "Your faculty account is waiting for an administrator's "
+                    "approval."
+                )
+            return False, "This account is inactive."
 
         return True, {
             "id": user["id"],
