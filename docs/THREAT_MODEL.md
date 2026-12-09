@@ -46,8 +46,6 @@ Status: **Done** = implemented and tested; **Partial** = limited; **Planned**
 | T17 | **Secrets leaked** | `.env` with the JWT secret or Groq key pushed to GitHub | `.env`, `venv/` and `data/` are git-ignored; `.env.example` has placeholders only | Done |
 | T18 | **Outdated policy answers** | An old version stays uploaded next to the new one | Admin document list with delete; unanswered and 👎 questions show gaps. Fix: version/effective-date field | Partial |
 | T19 | **Reading someone else's chats** | Student calls `/conversations/5` with another user's id | Every conversation query is filtered by the logged-in user's id; other users get 404. Tested | Done |
-| T20 | **Another website using the API** | A copied page embeds the chat widget to collect logins | The browser only lets sites listed in `ALLOWED_ORIGINS` call the API (CORS); others are refused. The widget runs in a shadow root, shows answers as escaped text (no HTML from the model), and keeps the token in `sessionStorage`, cleared when the tab closes. Tested | Done |
-| T21 | **Weak page hosting the widget** | The help-desk page has a script injection bug | Any script on that page could read the widget's token. Only list trusted sites in `ALLOWED_ORIGINS`; tokens expire after 60 minutes | Partial |
 
 ## Residual risks
 

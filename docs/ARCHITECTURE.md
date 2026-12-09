@@ -160,28 +160,6 @@ the order stays right even if two questions overlap; failed questions are
 removed. Follow-up context sent to the model uses only completed
 question-and-answer pairs.
 
-## Pop-up chat widget
-
-`widget/ksbl-chat.js` is a small script (no libraries) that any web page can
-include to show the assistant as a chat bubble. The backend serves it at
-`/widget/ksbl-chat.js`, with a demo page at `/widget/demo.html`.
-
-```mermaid
-sequenceDiagram
-    participant P as Help-desk page
-    participant W as Widget (in the page)
-    participant A as FastAPI backend
-    P->>A: load /widget/ksbl-chat.js
-    W->>A: POST /auth/login (CORS: page must be in ALLOWED_ORIGINS)
-    A-->>W: token (kept in sessionStorage)
-    W->>A: POST /conversations, then /chat/stream
-    A-->>W: answer piece by piece, then sources
-```
-
-It uses the same endpoints as the website, so role rules, saved chats,
-the rate limit and logging work the same way. Chats asked in the widget
-appear under "Your chats" in the full website.
-
 ## Monitoring
 
 Every question writes one row to `chat_logs`: time, user id, role, question,
@@ -203,7 +181,7 @@ run on one small server behind HTTPS (see `COST_ESTIMATE.md` and
 
 ```
 app/
-  main.py                 API endpoints, CORS, rate limit
+  main.py                 API endpoints, rate limit
   auth/authentication.py  passwords, JWT, failed-login limit
   db/database.py          users, chat logs, activity queries
   ingestion/              extract, chunk, embed, store

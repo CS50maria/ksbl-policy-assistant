@@ -16,10 +16,8 @@ from fastapi import (
     File,
     Form
 )
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.db.database import (
@@ -71,16 +69,6 @@ POLICY_CATEGORIES = ("academic", "faculty", "hr", "it")
 
 MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB
 
-# The pop-up chat widget (widget/ksbl-chat.js) runs on other websites, such
-# as the KSBL help-desk page. Browsers only let it call this API from the
-# sites listed here (comma separated in .env).
-WIDGET_DIR = BASE_DIR / "widget"
-ALLOWED_ORIGINS = [
-    origin.strip() for origin in os.getenv(
-        "ALLOWED_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000"
-    ).split(",") if origin.strip()
-]
-
 # Questions one user may ask per minute (stops one account from running
 # up the model bill or slowing everyone down)
 QUESTIONS_PER_MINUTE = int(os.getenv("QUESTIONS_PER_MINUTE", "10"))
@@ -102,19 +90,6 @@ app = FastAPI(
 )
 
 security = HTTPBearer()
-
-# Only the listed sites may call the API from a browser. Logins use a
-# bearer token, not cookies, so no credentials mode is needed.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
-    allow_methods=["GET", "POST", "DELETE", "PATCH"],
-    allow_headers=["Authorization", "Content-Type"]
-)
-
-# Serves widget/ksbl-chat.js and the demo page at /widget/...
-if WIDGET_DIR.is_dir():
-    app.mount("/widget", StaticFiles(directory=WIDGET_DIR, html=True), name="widget")
 
 
 # ---------------- REQUEST MODELS ----------------

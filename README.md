@@ -22,8 +22,7 @@ sidebar (open, continue or delete past chats), 👍/👎 feedback, an admin page
 with document management, a chat over all categories, an activity dashboard
 (questions, unanswered questions, response times, ratings) and user
 management (activate/deactivate, approve new faculty), a limit of 5 failed
-logins and 10 questions per minute, and a **pop-up chat widget** that other
-websites (like the help-desk page) can add with one line.
+logins and 10 questions per minute.
 
 Design documents in [`docs/`](docs/): [architecture](docs/ARCHITECTURE.md),
 [threat model](docs/THREAT_MODEL.md), [cost estimate](docs/COST_ESTIMATE.md),
@@ -54,9 +53,6 @@ app/
   rag/                 Hybrid retrieval, answer generation, refusal check
 ui/
   streamlit_app.py     Streamlit frontend
-widget/
-  ksbl-chat.js         Pop-up chat widget for other websites
-  demo.html            Demo page with the widget
 scripts/
   create_admin.py      Creates an admin account
   reindex.py           Re-processes all uploaded documents
@@ -141,21 +137,6 @@ The admin page also lists every uploaded document with a Delete button.
 Students and faculty can sign up themselves and start asking questions,
 either by typing or by picking a topic (Attendance, Fees, Scholarships...)
 and one of its suggested questions.
-
-**4. Pop-up chat widget (optional)**
-
-With the backend running, open http://localhost:8000/widget/demo.html and
-click the round button in the corner. To put it on another page (for
-example the help-desk site), add this before `</body>`:
-
-```html
-<script src="http://localhost:8000/widget/ksbl-chat.js"
-        data-app-url="http://localhost:8501"></script>
-```
-
-and add that page's address to `ALLOWED_ORIGINS` in `.env` (comma
-separated, e.g. `http://localhost:5500` for VS Code Live Server), then
-restart the backend. Users log in with their Policy Assistant account.
 
 New faculty accounts need an admin's approval: the admin opens **Users**
 and clicks **Approve**.

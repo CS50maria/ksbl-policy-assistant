@@ -74,21 +74,6 @@ leak nothing.
   improve the policies and should not contain personal details beyond what
   is needed.
 
-## Pop-up chat widget
-
-The widget (`widget/ksbl-chat.js`) lets another website, such as the
-help-desk page, show the assistant as a chat bubble. It uses the same API
-and the same login, so the role rules are unchanged.
-
-- Only websites listed in `ALLOWED_ORIGINS` in `.env` may call the API from
-  a browser (CORS); the browser refuses everyone else.
-- The login token is kept in the tab's `sessionStorage` and is gone when the
-  tab is closed (or after 60 minutes).
-- Answers are inserted as escaped text with simple formatting, so text in a
-  policy or answer can never run as code on the host page.
-- A script on the host page could still read the token, so only list sites
-  you trust.
-
 ## Secrets and repository hygiene
 
 - `.env` (JWT secret, Groq key), `venv/`, and `data/` (databases, uploaded
@@ -101,7 +86,6 @@ and the same login, so the role rules are unchanged.
 
 1. Serve the website and API over **HTTPS** behind a reverse proxy, and keep
    port 8000 off the public internet.
-2. Set `ALLOWED_ORIGINS` to the real help-desk address (HTTPS) only.
-3. Add a short **privacy notice** on the login page and in the widget.
-4. Back up `data/` regularly; restrict server access to administrators.
-5. Keep dependencies updated (`pip list --outdated`).
+2. Add a short **privacy notice** on the login page.
+3. Back up `data/` regularly; restrict server access to administrators.
+4. Keep dependencies updated (`pip list --outdated`).
