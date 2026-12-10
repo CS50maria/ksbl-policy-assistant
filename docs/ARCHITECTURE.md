@@ -59,7 +59,7 @@ flowchart LR
 | Users, logs and chats | SQLite (`data/users.db`) | User accounts (bcrypt hashes), active flag, one log row per question, saved conversations |
 | Vector store | ChromaDB, persistent (`data/chroma_db`) | Policy chunks with embeddings and metadata (document, category, page, section) |
 | Embeddings | `all-MiniLM-L6-v2` (sentence-transformers, runs locally) | Turns chunks and questions into 384-number vectors |
-| LLM | Groq `openai/gpt-oss-20b` or Ollama `qwen2.5:3b` (`MODEL_PROVIDER` in `.env`) | Writes the answer from the retrieved chunks |
+| LLM | Groq `openai/gpt-oss-120b` → `gpt-oss-20b` → `llama-3.3-70b-versatile`, and Ollama `qwen2.5:3b` (fallback chain; `MODEL_PROVIDER` picks which kind goes first) | Writes the answer from the retrieved chunks |
 
 ## Ingestion: when an admin uploads a policy
 
@@ -153,6 +153,15 @@ the rule to the person's situation and state consequences, to quote numbers
 exactly, to reply with a fixed sentence when no rule is related, and to treat
 policy text and conversation as reference material, not instructions.
 Temperature is 0.1. If the answer is a refusal, the app shows no sources.
+
+**Model fallback.** The models are tried in order (Groq models only when
+`GROQ_API_KEY` is set). A model that fails before writing anything is marked
+busy for 60 seconds, or for Groq's `retry-after`, and the next model answers;
+if every model is busy, all are tried anyway. A failure after text has
+already been shown is reported as an error, because the answer cannot be
+restarted halfway. The model that answered is saved in the monitoring log,
+and `GET /admin/models` (shown on the admin's Activity page) lists each model
+as available or busy.
 
 ## Chat history
 

@@ -7,6 +7,7 @@ from app.rag.answer_generator import (
     call_llm,
     collect_sources,
     generate_answer,
+    model_name,
     stream_llm
 )
 from app.rag.refusal import NOT_FOUND_ANSWER, is_refusal
@@ -90,7 +91,7 @@ def sources_used(answer, sources):
     return used
 
 
-def _finish(answer, chunks):
+def _finish(answer, chunks, model=None):
     """Final result. A refusal shows no sources: nothing was used."""
 
     retrieved = collect_sources(chunks)
@@ -102,7 +103,9 @@ def _finish(answer, chunks):
         "answered": answered,
         "sources": sources_used(answer, retrieved) if answered else [],
         # Everything the search returned, for logging and the evaluation
-        "retrieved_sources": retrieved
+        "retrieved_sources": retrieved,
+        # The model that wrote the answer (None if no model was needed)
+        "model": model
     }
 
 
@@ -120,7 +123,7 @@ def ask_policy_assistant(question, user_role, history=None):
     chunks = _retrieve(question, user_role, history)
     result = generate_answer(question, chunks, history)
 
-    return _finish(result["answer"], chunks)
+    return _finish(result["answer"], chunks, model_name() if chunks else None)
 
 
 def stream_policy_assistant(question, user_role, history=None):
@@ -143,4 +146,4 @@ def stream_policy_assistant(question, user_role, history=None):
         parts.append(text)
         yield "token", text
 
-    yield "done", _finish("".join(parts), chunks)
+    yield "done", _finish("".join(parts), chunks, model_name())

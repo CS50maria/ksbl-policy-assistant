@@ -172,8 +172,7 @@ def build_summary(rows, retrieval_only, started_at):
 
     model = (
         "retrieval only (no LLM)" if retrieval_only
-        else f"{answer_generator.MODEL_PROVIDER}: "
-             f"{answer_generator.OLLAMA_MODEL if answer_generator.MODEL_PROVIDER == 'ollama' else answer_generator.GROQ_MODEL}"
+        else answer_generator.model_name()
     )
 
     lines = [

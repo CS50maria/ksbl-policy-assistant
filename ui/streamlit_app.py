@@ -941,9 +941,44 @@ def show_admin_documents():
 
 # ---------------- ADMIN: ACTIVITY (MONITORING) ----------------
 
+def show_model_status():
+    """The AI models in the order they are tried, and which are busy."""
+
+    try:
+        response = requests.get(
+            f"{API_BASE_URL}/admin/models", headers=auth_header(), timeout=10
+        )
+        data = response.json() if response.status_code == 200 else None
+    except (requests.exceptions.RequestException, ValueError):
+        data = None
+
+    if not data:
+        return
+
+    with st.container(border=True):
+        st.markdown("**AI models** · tried in this order; a busy one is skipped")
+
+        chips = []
+        for m in data["models"]:
+            provider = "Groq" if m["provider"] == "groq" else "Local (Ollama)"
+            label = f"{provider}: {m['model']}"
+            if m["available"]:
+                chips.append(f":green-badge[{label} · available]")
+            else:
+                chips.append(f":orange-badge[{label} · busy, retry in {m['retry_in']}s]")
+
+        st.markdown(" ".join(chips))
+
+        if not data["groq_key"]:
+            st.caption("Only the local model is in use. Add GROQ_API_KEY to "
+                       "`.env` and restart the backend to add the Groq models.")
+
+
 def show_admin_activity():
 
     st.subheader("Activity")
+
+    show_model_status()
 
     days = st.segmented_control(
         "Period", [7, 30, 90], default=30, key="activity_days",

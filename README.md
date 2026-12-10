@@ -88,11 +88,12 @@ OLLAMA_MODEL=qwen2.5:3b
 
 ### Choosing the AI model
 
-`MODEL_PROVIDER` picks which model writes the answers:
+There are two kinds of model, and the app falls back from one to the next:
 
 - **`groq`**: online and fast. Needs a free key from
-  https://console.groq.com/keys. Uses `openai/gpt-oss-20b` (change it with
-  `GROQ_MODEL`).
+  https://console.groq.com/keys. Tries `openai/gpt-oss-120b`, then
+  `openai/gpt-oss-20b`, then `llama-3.3-70b-versatile` (change the list with
+  `GROQ_MODELS`, comma separated).
 - **`ollama`**: runs on your own computer, free, no key, works offline.
   Install Ollama from https://ollama.com, then download the model once:
 
@@ -102,6 +103,12 @@ OLLAMA_MODEL=qwen2.5:3b
 
   Any other pulled model works too, e.g. `OLLAMA_MODEL=llama3.1`. Answers
   are slower than Groq on a normal laptop.
+
+`MODEL_PROVIDER` says which kind is tried first. If a model fails (rate
+limit, outage, Ollama not running) it is skipped for a minute, or as long as
+Groq asks, and the next one answers. The Groq models are used only when
+`GROQ_API_KEY` is set. The admin's **Activity** page shows every model as
+available or busy.
 
 Restart the backend after changing `.env`.
 The Streamlit app reads `API_BASE_URL` from `.env` too; it defaults to

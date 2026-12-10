@@ -1,49 +1,148 @@
 
+import logging
 import os
+import threading
+import time
+
 from dotenv import load_dotenv
 
 from app.rag.refusal import NOT_FOUND_ANSWER
 
 load_dotenv()
 
-# ---------------- MODEL PROVIDER ----------------
-# "groq"   = online, fast, needs GROQ_API_KEY
+logger = logging.getLogger(__name__)
+
+# ---------------- MODELS AND FALLBACK ----------------
+# The answer is written by the first model in the chain that works. A model
+# that fails (rate limit, outage, Ollama not running) is marked busy for a
+# while and the next one is tried.
+#
+# "groq"   = online, fast, needs GROQ_API_KEY (free at console.groq.com)
 # "ollama" = local and free, needs Ollama running (ollama pull qwen2.5:3b)
+# MODEL_PROVIDER says which kind is tried first; the other kind follows.
 
 MODEL_PROVIDER = os.getenv("MODEL_PROVIDER", "groq").strip().lower()
 
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+GROQ_MODELS = [
+    name.strip()
+    for name in os.getenv(
+        "GROQ_MODELS",
+        os.getenv("GROQ_MODEL", "openai/gpt-oss-120b,openai/gpt-oss-20b,llama-3.3-70b-versatile")
+    ).split(",")
+    if name.strip()
+]
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 
 MAX_ANSWER_TOKENS = 1000
 TEMPERATURE = 0.1          # low = fewer made-up facts
 OLLAMA_TIMEOUT_SECONDS = 240
+GROQ_TIMEOUT_SECONDS = 60
+BUSY_SECONDS = 60          # how long a failed model is skipped, unless the
+                           # provider says how long to wait
 
 # Follow-up questions: how much earlier conversation the model sees
 HISTORY_MESSAGES = 4
 HISTORY_MESSAGE_CHARS = 600
 
 
+def _has_groq_key():
+    return bool(os.getenv("GROQ_API_KEY", "").strip())
+
+
+def model_chain():
+    """[(provider, model), ...] in the order they are tried."""
+
+    groq = [("groq", name) for name in GROQ_MODELS] if _has_groq_key() else []
+    ollama = [("ollama", OLLAMA_MODEL)]
+
+    return ollama + groq if MODEL_PROVIDER == "ollama" else groq + ollama
+
+
+_busy_until = {}           # (provider, model) -> time.time() when usable again
+_status_lock = threading.Lock()
+_last_used = threading.local()
+
+
 def model_name():
-    return GROQ_MODEL if MODEL_PROVIDER == "groq" else OLLAMA_MODEL
+    """The model that wrote the last answer in this thread (for the log)."""
+
+    used = getattr(_last_used, "model", None)
+
+    if used:
+        return f"{used[0]}: {used[1]}"
+
+    first = model_chain()[0]
+    return f"{first[0]}: {first[1]}"
 
 
-# ---------------- LLM CALLS ----------------
+def model_status():
+    """For the admin page: every model in the chain, available or busy."""
+
+    now = time.time()
+    status = []
+
+    with _status_lock:
+        for provider, model in model_chain():
+            wait = int(_busy_until.get((provider, model), 0) - now)
+            status.append({
+                "provider": provider,
+                "model": model,
+                "available": wait <= 0,
+                "retry_in": max(wait, 0)
+            })
+
+    return {"models": status, "groq_key": _has_groq_key()}
+
+
+def _wait_seconds(error):
+    """Seconds the provider asked us to wait (Groq's retry-after), if any."""
+
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", None) or {}
+
+    try:
+        return max(1, int(float(headers.get("retry-after"))))
+    except (TypeError, ValueError):
+        return BUSY_SECONDS
+
+
+def _mark_busy(model, error):
+
+    wait = _wait_seconds(error)
+
+    with _status_lock:
+        _busy_until[model] = time.time() + wait
+
+    logger.warning("Model %s: %s failed (%s), skipping it for %ss",
+                   model[0], model[1], type(error).__name__, wait)
+
+
+def _mark_ok(model):
+
+    with _status_lock:
+        _busy_until.pop(model, None)
+
+    _last_used.model = model
+
+
+def _models_to_try():
+    """Available models first; if every one is busy, try them all anyway."""
+
+    now = time.time()
+    chain = model_chain()
+
+    with _status_lock:
+        ready = [m for m in chain if _busy_until.get(m, 0) <= now]
+
+    return ready or chain
+
 
 def _groq_client():
 
     from groq import Groq
 
-    api_key = os.getenv("GROQ_API_KEY")
-
-    if not api_key:
-        raise RuntimeError(
-            "GROQ_API_KEY is not configured in .env. "
-            "Add it, or set MODEL_PROVIDER=ollama to run locally."
-        )
-
-    return Groq(api_key=api_key)
+    return Groq(api_key=os.getenv("GROQ_API_KEY"), timeout=GROQ_TIMEOUT_SECONDS, max_retries=0)
 
 
 def _ollama_client():
@@ -53,48 +152,15 @@ def _ollama_client():
     return ollama.Client(host=OLLAMA_HOST, timeout=OLLAMA_TIMEOUT_SECONDS)
 
 
-def _check_provider():
+def _stream_one(model, messages):
+    """Yield the reply of one model piece by piece."""
 
-    if MODEL_PROVIDER not in ("groq", "ollama"):
-        raise RuntimeError(
-            f"Unknown MODEL_PROVIDER '{MODEL_PROVIDER}'. Use 'groq' or 'ollama'."
-        )
+    provider, name = model
 
-
-def call_llm(messages):
-    """Send chat messages to the configured provider and return the reply text."""
-
-    _check_provider()
-
-    if MODEL_PROVIDER == "groq":
-
-        response = _groq_client().chat.completions.create(
-            model=GROQ_MODEL,
-            messages=messages,
-            temperature=TEMPERATURE,
-            max_completion_tokens=MAX_ANSWER_TOKENS
-        )
-
-        return response.choices[0].message.content
-
-    response = _ollama_client().chat(
-        model=OLLAMA_MODEL,
-        messages=messages,
-        options={"temperature": TEMPERATURE, "num_predict": MAX_ANSWER_TOKENS}
-    )
-
-    return response["message"]["content"]
-
-
-def stream_llm(messages):
-    """Like call_llm, but yields the reply piece by piece as it is written."""
-
-    _check_provider()
-
-    if MODEL_PROVIDER == "groq":
+    if provider == "groq":
 
         stream = _groq_client().chat.completions.create(
-            model=GROQ_MODEL,
+            model=name,
             messages=messages,
             temperature=TEMPERATURE,
             max_completion_tokens=MAX_ANSWER_TOKENS,
@@ -109,7 +175,7 @@ def stream_llm(messages):
         return
 
     stream = _ollama_client().chat(
-        model=OLLAMA_MODEL,
+        model=name,
         messages=messages,
         options={"temperature": TEMPERATURE, "num_predict": MAX_ANSWER_TOKENS},
         stream=True
@@ -119,6 +185,51 @@ def stream_llm(messages):
         text = part["message"]["content"]
         if text:
             yield text
+
+
+def stream_llm(messages):
+    """
+    Yield the reply piece by piece, from the first model that works. A model
+    that fails before writing anything is skipped; once text has been shown,
+    a failure is passed on (the answer can't be restarted halfway).
+    """
+
+    if MODEL_PROVIDER not in ("groq", "ollama"):
+        raise RuntimeError(
+            f"Unknown MODEL_PROVIDER '{MODEL_PROVIDER}'. Use 'groq' or 'ollama'."
+        )
+
+    last_error = None
+
+    for model in _models_to_try():
+
+        started = False
+
+        try:
+            for text in _stream_one(model, messages):
+                started = True
+                yield text
+
+            _mark_ok(model)
+            return
+
+        except Exception as error:
+            _mark_busy(model, error)
+
+            if started:
+                raise
+
+            last_error = error
+
+    raise RuntimeError(
+        "No AI model is available right now. Please try again in a minute."
+    ) from last_error
+
+
+def call_llm(messages):
+    """Return the whole reply as one string (same fallback as stream_llm)."""
+
+    return "".join(stream_llm(messages))
 
 
 # ---------------- PROMPT ----------------

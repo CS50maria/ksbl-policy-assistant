@@ -52,7 +52,7 @@ from app.rag.rag_pipeline import (
     ask_policy_assistant,
     stream_policy_assistant
 )
-from app.rag.answer_generator import model_name
+from app.rag.answer_generator import model_name, model_status
 from app.ingestion.ingest import ingest_document
 from app.ingestion.vector_store import delete_document_chunks
 
@@ -303,6 +303,15 @@ def admin_dashboard(
         "message": "Welcome to the Admin Interface",
         "user": user
     }
+
+
+@app.get("/admin/models")
+def admin_models(
+    admin: dict = Depends(require_role("admin"))
+):
+    """The AI models in fallback order, and which are busy right now."""
+
+    return model_status()
 
 
 # ---------------- ADMIN POLICY DOCUMENT UPLOAD ----------------
@@ -686,7 +695,7 @@ def _log(user, question, result, started, error=None):
             answered=answered,
             latency_ms=latency_ms,
             sources=_sources_text(result["retrieved_sources"]) if result else "",
-            model=model_name(),
+            model=(result or {}).get("model") or model_name(),
             error=error
         )
     except Exception:
