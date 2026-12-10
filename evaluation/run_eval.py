@@ -40,9 +40,14 @@ EVAL_SET = EVAL_DIR / "eval_set.json"
 RESULTS_DIR = EVAL_DIR / "results"
 
 def normalize(text):
+    # Groq's models write "7 days" with a narrow no-break space and
+    # "full‑time" with a non-breaking hyphen: treat them as plain ones
     return (
         (text or "")
         .lower()
+        .replace(" ", " ")
+        .replace(" ", " ")
+        .replace("‑", "-")
         .replace("’", "'")
         .replace("‘", "'")
         .replace("“", '"')
