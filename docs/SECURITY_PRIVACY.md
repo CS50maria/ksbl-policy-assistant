@@ -82,10 +82,17 @@ leak nothing.
 - `JWT_SECRET_KEY` must be a long random value; changing it logs everyone
   out.
 
+## Privacy notice
+
+The login and sign-up pages show a one-line notice and a **Privacy details**
+section with the table above in plain words: what is stored, that admins see
+the usage log without names, that it is deleted after `LOG_RETENTION_DAYS`,
+whether questions go to Groq (shown only when `GROQ_API_KEY` is set), and a
+request not to type passwords, CNIC numbers or medical details.
+
 ## Before real deployment
 
 1. Serve the website and API over **HTTPS** behind a reverse proxy, and keep
    port 8000 off the public internet.
-2. Add a short **privacy notice** on the login page.
-3. Back up `data/` regularly; restrict server access to administrators.
-4. Keep dependencies updated (`pip list --outdated`).
+2. Back up `data/` regularly; restrict server access to administrators.
+3. Keep dependencies updated (`pip list --outdated`).

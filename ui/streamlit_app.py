@@ -201,6 +201,48 @@ ADMIN_TOPICS = {
 HISTORY_TO_SEND = 4
 
 
+# ---------------- PRIVACY NOTICE ----------------
+
+def show_privacy_notice():
+    """Short note under the login and sign-up forms, with the details."""
+
+    online = bool(os.getenv("GROQ_API_KEY", "").strip())
+    days = os.getenv("LOG_RETENTION_DAYS", "180")
+
+    model_line = (
+        "To write an answer, your question, the last few messages of the chat "
+        "and the matching policy text are sent to **Groq**, an online AI "
+        "service. If Groq is unavailable, a model on the KSBL server answers "
+        "instead." if online else
+        "Answers are written by an AI model running on the KSBL server; your "
+        "questions are not sent to an outside service."
+    )
+
+    st.caption(
+        "🔒 Your questions are saved to show your chat history and to improve "
+        "the answers" + (", and are sent to an online AI service to write replies."
+                         if online else ".")
+    )
+
+    with st.expander("Privacy details"):
+        st.markdown(f"""
+**What is stored**
+- **Your account:** name, email and role. Your password is stored only as a
+  secure hash, never as plain text.
+- **Your chats:** questions, answers and sources, so you can reopen them.
+  Only you can see them, and you can delete any chat from the sidebar.
+- **Usage log:** each question, whether it was answered, the response time
+  and your 👍/👎 rating. Administrators see it **without your name or
+  email**, to find gaps in the policies. It is deleted after **{days} days**.
+
+**Where your questions go**
+- {model_line}
+
+**Please don't** type passwords, CNIC numbers, medical details or other
+private information into your questions.
+""")
+
+
 def auth_header():
     return {"Authorization": f"Bearer {st.session_state.access_token}"}
 
@@ -1683,6 +1725,8 @@ else:
 
                     st.rerun()
 
+                show_privacy_notice()
+
             # ---------------- SIGNUP ----------------
 
             else:
@@ -1814,3 +1858,5 @@ else:
                     st.session_state.auth_mode = "Login"
 
                     st.rerun()
+
+                show_privacy_notice()
