@@ -4,11 +4,13 @@ import re
 from app.rag.retriever import retrieve_relevant_chunks, tokenize
 from app.rag.answer_generator import (
     build_messages,
+    call_llm,
     collect_sources,
     generate_answer,
     stream_llm
 )
 from app.rag.refusal import NOT_FOUND_ANSWER, is_refusal
+from app.rag.roman_urdu import is_roman_urdu, to_english
 
 
 # Define which policy categories each role can access
@@ -104,9 +106,17 @@ def _finish(answer, chunks):
     }
 
 
+def _in_english(question):
+    """Roman Urdu questions are translated to English first: the policies
+    and the model work best in English, so the answer comes in English."""
+
+    return to_english(question, call_llm) if is_roman_urdu(question) else question
+
+
 def ask_policy_assistant(question, user_role, history=None):
     """Answer in one go."""
 
+    question = _in_english(question)
     chunks = _retrieve(question, user_role, history)
     result = generate_answer(question, chunks, history)
 
@@ -119,6 +129,7 @@ def stream_policy_assistant(question, user_role, history=None):
     ("done", result) with the same result as ask_policy_assistant.
     """
 
+    question = _in_english(question)
     chunks = _retrieve(question, user_role, history)
 
     if not chunks:
