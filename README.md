@@ -23,8 +23,9 @@ with document management, a chat over all categories, an activity dashboard
 (questions, unanswered questions, response times, ratings) and user
 management (activate/deactivate, approve new faculty), a limit of 5 failed
 logins and 10 questions per minute. Questions can also be asked in Roman
-Urdu ("meri chuttiyan kitni hain?"); they are translated to English and
-answered in English.
+Urdu ("meri chuttiyan kitni hain?"); they are translated to English for the
+search and answered in Roman Urdu (in English if only the local model is
+available).
 
 Design documents in [`docs/`](docs/): [architecture](docs/ARCHITECTURE.md),
 [threat model](docs/THREAT_MODEL.md), [cost estimate](docs/COST_ESTIMATE.md),

@@ -140,9 +140,11 @@ sequenceDiagram
   Thresholds were measured on the evaluation set.
 - **Roman Urdu** (`app/rag/roman_urdu.py`): a question with two or more
   common Roman Urdu words ("kya", "hai", "meri", "chutti"...) is first
-  translated to English by the model, then searched and answered in English.
-  The local 3B model could not write Roman Urdu answers reliably (it switched
-  to Urdu script or garbled words), so answers stay in English.
+  translated to English by the model and searched in English. The Groq
+  models then answer in Roman Urdu, keeping numbers and policy terms exact.
+  The local 3B model could not write Roman Urdu reliably (it switched to
+  Urdu script or garbled words), so if the answer falls back to it, it gets
+  the English question and answers in English.
 - **Follow-ups:** a short question ("what about with a medical
   certificate?") is searched together with the previous question.
 

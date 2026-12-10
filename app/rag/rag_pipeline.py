@@ -3,7 +3,7 @@ import re
 
 from app.rag.retriever import retrieve_relevant_chunks, tokenize
 from app.rag.answer_generator import (
-    build_messages,
+    answer_messages,
     call_llm,
     collect_sources,
     generate_answer,
@@ -110,18 +110,21 @@ def _finish(answer, chunks, model=None):
 
 
 def _in_english(question):
-    """Roman Urdu questions are translated to English first: the policies
-    and the model work best in English, so the answer comes in English."""
+    """(English question, Roman Urdu original or None). Roman Urdu questions
+    are translated to English for the search; the answer is in Roman Urdu."""
 
-    return to_english(question, call_llm) if is_roman_urdu(question) else question
+    if is_roman_urdu(question):
+        return to_english(question, call_llm), question
+
+    return question, None
 
 
 def ask_policy_assistant(question, user_role, history=None):
     """Answer in one go."""
 
-    question = _in_english(question)
+    question, roman_urdu = _in_english(question)
     chunks = _retrieve(question, user_role, history)
-    result = generate_answer(question, chunks, history)
+    result = generate_answer(question, chunks, history, roman_urdu)
 
     return _finish(result["answer"], chunks, model_name() if chunks else None)
 
@@ -132,7 +135,7 @@ def stream_policy_assistant(question, user_role, history=None):
     ("done", result) with the same result as ask_policy_assistant.
     """
 
-    question = _in_english(question)
+    question, roman_urdu = _in_english(question)
     chunks = _retrieve(question, user_role, history)
 
     if not chunks:
@@ -142,7 +145,7 @@ def stream_policy_assistant(question, user_role, history=None):
 
     parts = []
 
-    for text in stream_llm(build_messages(question, chunks, history)):
+    for text in stream_llm(*answer_messages(question, chunks, history, roman_urdu)):
         parts.append(text)
         yield "token", text
 

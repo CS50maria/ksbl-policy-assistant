@@ -3,8 +3,8 @@ Questions in Roman Urdu (Urdu written in English letters, e.g.
 "meri chuttiyan kitni hain?").
 
 The policies are in English, so a Roman Urdu question is first translated
-to English before the search and the answer. The answer is in English:
-the local model cannot write Roman Urdu reliably.
+to English for the search. The online models answer in Roman Urdu; the
+local model, which cannot write it reliably, answers in English.
 """
 
 import re

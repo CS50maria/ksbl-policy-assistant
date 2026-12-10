@@ -187,8 +187,11 @@ def _stream_one(model, messages):
             yield text
 
 
-def stream_llm(messages):
+def stream_llm(messages, local_messages=None):
     """
+    local_messages, if given, are sent to the local Ollama model instead
+    (used for Roman Urdu: the small model answers in English).
+
     Yield the reply piece by piece, from the first model that works. A model
     that fails before writing anything is skipped; once text has been shown,
     a failure is passed on (the answer can't be restarted halfway).
@@ -206,7 +209,9 @@ def stream_llm(messages):
         started = False
 
         try:
-            for text in _stream_one(model, messages):
+            sent = local_messages if (local_messages and model[0] == "ollama") else messages
+
+            for text in _stream_one(model, sent):
                 started = True
                 yield text
 
@@ -226,13 +231,21 @@ def stream_llm(messages):
     ) from last_error
 
 
-def call_llm(messages):
+def call_llm(messages, local_messages=None):
     """Return the whole reply as one string (same fallback as stream_llm)."""
 
-    return "".join(stream_llm(messages))
+    return "".join(stream_llm(messages, local_messages))
 
 
 # ---------------- PROMPT ----------------
+
+ROMAN_URDU_INSTRUCTION = (
+    "Write your answer in Roman Urdu: Urdu written in English (Latin) letters, "
+    "never Urdu script and never Hindi. Example: \"Aap ko 20 din ki annual "
+    "leave milti hai.\" Keep numbers, amounts and policy terms (e.g. \"F grade\", "
+    "\"final examination\") exactly as in the context. If no rule in the context "
+    f"is related, reply in English with exactly: \"{NOT_FOUND_ANSWER}\""
+)
 
 SYSTEM_PROMPT = f"""You are the KSBL Policy Assistant. You answer questions about KSBL policies
 for students, faculty and staff, using ONLY the policy context provided.
@@ -285,7 +298,10 @@ def collect_sources(retrieved_chunks):
     return sources
 
 
-def build_messages(question, retrieved_chunks, history=None):
+def build_messages(question, retrieved_chunks, history=None, roman_urdu_question=None):
+    """roman_urdu_question: the question as asked, when it was in Roman Urdu
+    (question is then its English translation); the answer is asked for in
+    Roman Urdu."""
 
     context = ""
 
@@ -315,10 +331,18 @@ def build_messages(question, retrieved_chunks, history=None):
     if conversation:
         user_content += f"\nEarlier conversation:\n{conversation}\n"
 
-    user_content += (
-        f"\nQuestion:\n{question}\n\n"
-        "Answer based only on the policy context."
-    )
+    if roman_urdu_question:
+        user_content += (
+            f"\nQuestion (asked in Roman Urdu):\n{roman_urdu_question}\n"
+            f"(In English: {question})\n\n"
+            f"{ROMAN_URDU_INSTRUCTION}\n"
+            "Answer based only on the policy context."
+        )
+    else:
+        user_content += (
+            f"\nQuestion:\n{question}\n\n"
+            "Answer based only on the policy context."
+        )
 
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -326,13 +350,27 @@ def build_messages(question, retrieved_chunks, history=None):
     ]
 
 
-def generate_answer(question, retrieved_chunks, history=None):
+def answer_messages(question, retrieved_chunks, history=None, roman_urdu_question=None):
+    """(messages, local_messages) for stream_llm. A Roman Urdu question is
+    answered in Roman Urdu by the online models; the small local model
+    can't write it reliably, so it gets the English question instead."""
+
+    if not roman_urdu_question:
+        return build_messages(question, retrieved_chunks, history), None
+
+    return (
+        build_messages(question, retrieved_chunks, history, roman_urdu_question),
+        build_messages(question, retrieved_chunks, history)
+    )
+
+
+def generate_answer(question, retrieved_chunks, history=None, roman_urdu_question=None):
     """Answer in one go. Returns {"answer": str, "sources": [...]}."""
 
     if not retrieved_chunks:
         return {"answer": NOT_FOUND_ANSWER, "sources": []}
 
-    answer = call_llm(build_messages(question, retrieved_chunks, history))
+    answer = call_llm(*answer_messages(question, retrieved_chunks, history, roman_urdu_question))
 
     return {
         "answer": answer,
