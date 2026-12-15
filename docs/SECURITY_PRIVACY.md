@@ -94,5 +94,7 @@ request not to type passwords, CNIC numbers or medical details.
 
 1. Serve the website and API over **HTTPS** behind a reverse proxy, and keep
    port 8000 off the public internet.
-2. Back up `data/` regularly; restrict server access to administrators.
+2. Schedule `python -m scripts.backup` (it zips `data/` into `backups/` and
+   keeps the newest 10), copy the backups to a second, access-controlled
+   place, and restrict server access to administrators.
 3. Keep dependencies updated (`pip list --outdated`).

@@ -9,5 +9,8 @@ chroma_db/
 # Uploaded policy documents are app data, not code
 data/policies/*/
 
+# Backups contain personal data
+backups/
+
 # Local Claude Code settings
 .claude/

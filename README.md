@@ -58,6 +58,7 @@ ui/
   streamlit_app.py     Streamlit frontend
 scripts/
   create_admin.py      Creates an admin account
+  backup.py            Saves data/ as a zip in backups/
   reindex.py           Re-processes all uploaded documents
 evaluation/            Test questions, scoring script, results
 docs/                  Architecture, threat model, cost, security
