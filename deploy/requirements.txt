@@ -1,0 +1,17 @@
+# Streamlit Community Cloud installs this file instead of the main one.
+# No PyTorch: the cloud uses ChromaDB's ONNX version of the same MiniLM model.
+# Versions are the ones the app was tested with.
+streamlit==1.68.0
+pandas==3.1.2
+python-dotenv==1.2.4
+bcrypt==5.1.0
+fastapi==0.165.2
+uvicorn==0.56.0
+PyJWT==2.15.1
+requests==2.34.2
+pymupdf==2.2
+python-docx==1.2.0
+chromadb==1.5.9
+groq==1.7.0
+python-multipart==0.0.34
+ollama==0.6.5
