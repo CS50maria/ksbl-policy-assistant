@@ -15,3 +15,7 @@ chromadb==1.5.9
 groq==1.7.0
 python-multipart==0.0.34
 ollama==0.6.5
+# Used by ChromaDB for MiniLM. Pinned because the cloud reinstalls packages
+# when the app wakes up, and tokenizers 1.0 does not work with chromadb 1.5.9.
+tokenizers==0.23.3
+onnxruntime==1.32.0
